@@ -14,6 +14,8 @@ use PHPUnit\Framework\TestCase;
 use Xzawed\Keycloak\AuthClient;
 use Xzawed\Keycloak\ClientCredentialsTokenProvider;
 use Xzawed\Keycloak\Exception\KeycloakAuthError;
+use Xzawed\Keycloak\Exception\TokenValidationError;
+use Xzawed\Keycloak\Internal\IdTokenCap;
 use Xzawed\Keycloak\Internal\JsonMembers;
 use Xzawed\Keycloak\Internal\TokenContentType;
 use Xzawed\Keycloak\Jwks\JwksStore;
@@ -69,6 +71,8 @@ final class RepeatedMemberNameTest extends TestCase
         'introspect' => 'introspection',
         'admin' => 'token',
     ];
+    /** Code exchange with an expected nonce — not in `SURFACES`, the id_token cap's X3 only (`attempt` knows it). */
+    private const WITH_NONCE = 'exchange_code with a nonce';
 
     private static string $dir = '';
     private static int $port = 0;
@@ -360,6 +364,260 @@ final class RepeatedMemberNameTest extends TestCase
         self::assertSame([], $sent);
     }
 
+    // --- a leading BOM: unusable (family order: not UTF-8 → leading BOM → unpaired surrogate → repeated name) ---------------
+
+    /** The UTF-8 byte order mark (EF BB BF) — built from numbers, never typed as an escape. */
+    private static function bom(): string
+    {
+        return \chr(0xEF) . \chr(0xBB) . \chr(0xBF);
+    }
+
+    /**
+     * Each BOM body fails exactly as a reference body without a BOM fails on the same surface — measured, not written down:
+     * at 200 `application/json` the lane's not-JSON refusal (a body `not json`) whatever follows the BOM (a usable body, a
+     * repeated name, an `error`); at an error status the not-UTF-8 error body's verdict (status as before, no code); a BOM
+     * before a body that is not UTF-8 is that body's refusal.
+     *
+     * @return array<string, array{int, string, string}> cell → [status, the BOM body, the reference body] (`application/json`)
+     */
+    private static function leadingBomCells(string $surface): array
+    {
+        $bom = self::bom();
+        $base = self::base($surface);
+        $own = $surface === 'introspect'
+            ? '"active":false,"sub":"u1","active":true'
+            : '"access_token":"JA","token_type":"Bearer","expires_in":300,"access_token":"' . self::JWT . '"';
+        $notUtf8Error = '{"error":"invalid_grant","error_description":"' . self::BAD . '"}';
+
+        return [
+            'L1 a usable body' => [200, $bom . '{' . $base . '}', 'not json'],
+            "L2 the lane's own member named twice" => [200, $bom . '{' . $own . '}', 'not json'],
+            'L2 a planted name twice' => [200, $bom . '{' . $base . ',"zq9name":"zq9value","zq9name":2}', 'not json'],
+            'an error at 200' => [200, $bom . '{"error":"invalid_grant"}', 'not json'],
+            'L3 an error at 400' => [400, $bom . '{"error":"invalid_grant"}', $notUtf8Error],
+            'L3 an error at 201' => [201, $bom . '{"error":"invalid_grant"}', $notUtf8Error],
+            'L5 not UTF-8 after the BOM' => [200, $bom . '{' . $base . ',"x":"' . self::BAD . '"}', '{' . $base . ',"x":"' . self::BAD . '"}'],
+        ];
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function leadingBomRows(): array
+    {
+        return self::bySurface(self::leadingBomCells(...));
+    }
+
+    /** L1 · L2 · L3 · L5 — the same class, message and (empty) code as the reference body; nothing used, nothing quoted. */
+    #[DataProvider('leadingBomRows')]
+    public function testLeadingBomFailsAsTheReferenceBodyDoes(string $surface, string $cell): void
+    {
+        [$status, $body, $reference] = self::leadingBomCells($surface)[$cell];
+        self::assertFailsAsTheReference($surface, $status, $body, $reference);
+    }
+
+    /**
+     * UTF-16 without a BOM (LE · BE). Every byte of an ASCII body in UTF-16 is UTF-8 — a 0x00 beside each letter — and
+     * `json_decode` reads UTF-8 only, so each body fails as the reference does: at 200 the lane's not-JSON refusal, at 400 the
+     * not-UTF-8 error body's verdict (status, no code). A pin: python's `json.loads(bytes)` guessed the encoding and carried
+     * the 400's code (measured on a4966771).
+     *
+     * @return array<string, array{int, string, string}> cell → [status, the UTF-16 body, the reference body]
+     */
+    private static function utf16Cells(string $surface): array
+    {
+        $notUtf8Error = '{"error":"invalid_grant","error_description":"' . self::BAD . '"}';
+        $cells = [];
+        foreach (['utf16le' => true, 'utf16be' => false] as $name => $little) {
+            $utf16 = static fn (string $ascii): string => implode('', array_map(
+                static fn (string $c): string => $little ? $c . \chr(0) : \chr(0) . $c,
+                str_split($ascii),
+            ));
+            $cells["$name a usable body at 200"] = [200, $utf16('{' . self::base($surface) . '}'), 'not json'];
+            $cells["$name an error at 400"] = [400, $utf16('{"error":"invalid_grant"}'), $notUtf8Error];
+        }
+
+        return $cells;
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function utf16Rows(): array
+    {
+        return self::bySurface(self::utf16Cells(...));
+    }
+
+    #[DataProvider('utf16Rows')]
+    public function testUtf16FailsAsTheReferenceBodyDoes(string $surface, string $cell): void
+    {
+        [$status, $body, $reference] = self::utf16Cells($surface)[$cell];
+        self::assertSame(\strlen($body) / 2, substr_count($body, \chr(0)), 'a 0x00 beside every letter');
+        self::assertFailsAsTheReference($surface, $status, $body, $reference);
+    }
+
+    /**
+     * The same class, message and (empty) code as the reference body; nothing used, nothing quoted. ⚠️ The bodies are
+     * `SensitiveParameter`s like `attempt`'s — this frame is in the trace of the error it renders.
+     */
+    private static function assertFailsAsTheReference(
+        string $surface,
+        int $status,
+        #[\SensitiveParameter] string $body,
+        #[\SensitiveParameter] string $reference,
+    ): void {
+        [, $want, $wantSent] = self::attempt($surface, $status, 'application/json', $reference);
+        [, $got, $sent] = self::attempt($surface, $status, 'application/json', $body);
+        self::assertInstanceOf(KeycloakAuthError::class, $want, $want === null ? 'no exception' : $want::class . ': ' . $want->getMessage());
+        self::assertInstanceOf(KeycloakAuthError::class, $got, $got === null ? 'no exception' : $got::class . ': ' . $got->getMessage());
+        self::assertSame([$want->getMessage(), null], [$got->getMessage(), $got->oauthError]);
+        self::assertNull($want->oauthError, $want->getMessage());
+        self::assertStringEndsNotWith(self::SURFACES[$surface] . ' response names a member more than once', $got->getMessage());
+        self::assertSame([[], []], [$wantSent, $sent], 'a refused grant sends no admin request');
+        self::assertNotRendered($got, self::PLANTED);
+        self::assertNotRendered($got, 'zq9value');
+    }
+
+    /** L4 — a 200 not labelled `application/json`: a BOM body names no `error` that counts, so the label decides. */
+    #[DataProvider('surfaceRows')]
+    public function testLeadingBomAt200TextPlainGetsTheContentTypeEnding(string $surface): void
+    {
+        [, $error, $sent] = self::attempt($surface, 200, 'text/plain', self::bom() . '{"error":"invalid_grant"}');
+        self::assertRefused($error, $sent, self::SURFACES[$surface] . ' response Content-Type is not application/json');
+    }
+
+    /** Control — only a BOM at byte 0 counts: U+FEFF inside a string is JSON text, and the body is used. */
+    #[DataProvider('surfaceRows')]
+    public function testLeadingBomControlABomInsideAStringIsUsed(string $surface): void
+    {
+        [$result, $error, $sent] = self::attempt($surface, 200, 'application/json', '{' . self::base($surface) . ',"x":"' . self::bom() . '"}');
+        self::assertNull($error, $error === null ? '' : $error::class . ': ' . $error->getMessage());
+        if ($surface === 'admin') {
+            self::assertSame(0, $result);
+            self::assertContains('/admin/realms/r/users', $sent, 'the admin request went out');
+        } else {
+            self::assertSame($surface === 'introspect' ? true : self::JWT, $result);
+        }
+    }
+
+    /** The judgement — the error-status reader finds no member behind a BOM, and the repeat scan sees no JSON there. */
+    public function testLeadingBomJudgement(): void
+    {
+        self::assertNull(JsonMembers::decode(self::bom() . '{"error":"invalid_grant"}'));
+        self::assertFalse(JsonMembers::namesAMemberTwice(self::bom() . '{"a":1,"a":2}'));
+        self::assertSame(['error' => 'invalid_grant', 'x' => self::bom()], JsonMembers::decode('{"error":"invalid_grant","x":"' . self::bom() . '"}'));
+    }
+
+    // --- E1: an id_token over the validator's cap is refused before anything decodes it -----------------------------------
+
+    /** The ending of every lane — the validator's cap (`JwtValidator::JWT_MAX_BYTES`), in bytes, with its `>`. */
+    private const ID_TOKEN_CAP_ENDING = 'token response id_token exceeds 256000 bytes';
+
+    /** @return list<string> the surfaces that read a token endpoint (introspection carries no id_token), and X3's */
+    private static function grantSurfaces(): array
+    {
+        return [...array_keys(array_filter(self::SURFACES, static fn (string $kind): bool => $kind === 'token')), self::WITH_NONCE];
+    }
+
+    private static function jwtShaped(int $size): string
+    {
+        $head = 'eyJhbGciOiJSUzI1NiJ9.';
+        $tail = '.c2ln';
+
+        return $head . str_repeat('A', $size - \strlen($head) - \strlen($tail)) . $tail;
+    }
+
+    /** @return array<string, string> cell → an id_token of more than the cap's bytes */
+    private static function idTokenCapCells(): array
+    {
+        $size = JwtValidator::JWT_MAX_BYTES + 1;
+
+        return [
+            'X1 shaped like a JWT' => self::jwtShaped($size),
+            'X2 first segment not base64url' => '%%%%.' . str_repeat('A', $size - 7) . '.!',
+            'two-byte letters' => str_repeat(\chr(0xC3) . \chr(0xA9), intdiv($size + 1, 2)),
+        ];
+    }
+
+    /** A token response carrying `$idToken` — and, if asked, a usable OAuth `error` first. */
+    private static function withIdToken(string $idToken, bool $error = false): string
+    {
+        return ($error ? '{"error":"invalid_grant",' : '{') . self::base('client_credentials') . ',"id_token":"' . $idToken . '"}';
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function idTokenCapRows(): array
+    {
+        $rows = [];
+        foreach (self::grantSurfaces() as $surface) {
+            foreach (array_keys(self::idTokenCapCells()) as $cell) {
+                $rows["$surface · $cell"] = [$surface, $cell];
+            }
+        }
+
+        return $rows;
+    }
+
+    /** @return array<string, array{string}> the grant surfaces without a nonce */
+    public static function idTokenCapSurfaceRows(): array
+    {
+        $rows = [];
+        foreach (self::grantSurfaces() as $surface) {
+            if ($surface !== self::WITH_NONCE) {
+                $rows[$surface] = [$surface];
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * X1 · X2 (no nonce) · X3 (code exchange with a nonce) — `KeycloakAuthError`, not the validation class, no code, nothing
+     * used, no admin request. Measured on a4966771: without a nonce every surface used the token and passed the id_token on
+     * undecoded; with one, `authorization code exchange failed: invalid id_token: token exceeds 256000 bytes`.
+     */
+    #[DataProvider('idTokenCapRows')]
+    public function testIdTokenCapRefusesAnOverCapIdToken(string $surface, string $cell): void
+    {
+        $idToken = self::idTokenCapCells()[$cell];
+        self::assertGreaterThan(JwtValidator::JWT_MAX_BYTES, \strlen($idToken));
+        [, $error, $sent] = self::attempt($surface, 200, 'application/json', self::withIdToken($idToken));
+        self::assertNotInstanceOf(TokenValidationError::class, $error);
+        self::assertRefused($error, $sent, self::ID_TOKEN_CAP_ENDING);
+    }
+
+    /** X4 — exactly the cap passes (`>`, not `>=`), no nonce: the token is used. */
+    #[DataProvider('idTokenCapSurfaceRows')]
+    public function testIdTokenCapExactlyAtTheCapIsNotRefused(string $surface): void
+    {
+        [$result, $error, $sent] = self::attempt($surface, 200, 'application/json', self::withIdToken(self::jwtShaped(JwtValidator::JWT_MAX_BYTES)));
+        self::assertNull($error, $error === null ? '' : $error::class . ': ' . $error->getMessage());
+        if ($surface === 'admin') {
+            self::assertSame(0, $result);
+            self::assertContains('/admin/realms/r/users', $sent, 'the admin request went out');
+        } else {
+            self::assertSame(self::JWT, $result);
+        }
+    }
+
+    /** An id_token that is absent, null or no string is not this rule; the cap is bytes, with the validator's `>`. */
+    public function testIdTokenCapJudgesOnlyAStringOverTheCap(): void
+    {
+        $over = str_repeat('A', JwtValidator::JWT_MAX_BYTES + 1);
+        self::assertTrue(IdTokenCap::exceeds(['id_token' => $over]));
+        self::assertFalse(IdTokenCap::exceeds(['id_token' => str_repeat('A', JwtValidator::JWT_MAX_BYTES)]));
+        foreach ([[], ['id_token' => null], ['id_token' => 7], ['id_token' => [$over]], [$over], $over, null] as $json) {
+            self::assertFalse(IdTokenCap::exceeds($json), var_export(\is_string($json) ? 'a string' : $json, true));
+        }
+    }
+
+    /** X5 — a usable `error` at 200 fails like a 400 carrying it, before E1 (R3 order). */
+    #[DataProvider('idTokenCapSurfaceRows')]
+    public function testIdTokenCapAUsableErrorComesFirst(string $surface): void
+    {
+        [, $error, $sent] = self::attempt($surface, 200, 'application/json', self::withIdToken(self::jwtShaped(JwtValidator::JWT_MAX_BYTES + 1), true));
+        self::assertInstanceOf(KeycloakAuthError::class, $error, $error === null ? 'no exception' : $error::class . ': ' . $error->getMessage());
+        self::assertSame('invalid_grant', $error->oauthError, $error->getMessage());
+        self::assertStringEndsNotWith(self::ID_TOKEN_CAP_ENDING, $error->getMessage());
+        self::assertSame([], $sent);
+    }
+
     // --- the judgement itself (`Internal\JsonMembers`) ---------------------------------------------------------------------
 
     /** @return array<string, array{string, bool}> JSON text → does some object in it name a member twice */
@@ -463,6 +721,7 @@ final class RepeatedMemberNameTest extends TestCase
                     'client_credentials' => $auth->clientCredentialsToken()->accessToken,
                     'refresh' => $auth->refresh('rt-sent')->accessToken,
                     'exchange_code' => $auth->exchangeCode('code-sent', str_repeat('v', 43))->accessToken,
+                    self::WITH_NONCE => $auth->exchangeCode('code-sent', str_repeat('v', 43), 'n-sent')->accessToken,
                     default => $auth->introspect('opaque-1')->active,
                 };
             }

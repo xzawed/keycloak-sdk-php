@@ -94,6 +94,10 @@ final class PkceKeycloakProvider extends Keycloak
             throw new TokenResponseRefused('names a member more than once');   // = JsonMembers::REFUSED_TOKEN
         }
         parent::checkResponse($response, $data);
+        // Then an id_token over the validator's cap — before league builds the token, whatever the nonce (`IdTokenCap`).
+        if (IdTokenCap::exceeds($data)) {
+            throw new TokenResponseRefused(IdTokenCap::WHY);
+        }
     }
 
     /**

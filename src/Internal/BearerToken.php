@@ -48,6 +48,9 @@ final class BearerToken
     /** A 200 `application/json` grant body in which some object names a member more than once (`JsonMembers`). */
     private const GRANT_REPEATED_NAME = 'admin token request failed: ' . JsonMembers::REFUSED_TOKEN;
 
+    /** A usable 200 grant body whose `id_token` is over the validator's cap (`IdTokenCap`). */
+    private const GRANT_ID_TOKEN = 'admin token request failed: ' . IdTokenCap::REFUSED;
+
     /** A grant answered below 400 with a status other than 200 (1xx · 3xx · another 2xx) — redirects are not followed. */
     public const GRANT_STATUS = 'admin token request failed: HTTP %d';
 
@@ -78,7 +81,8 @@ final class BearerToken
      * must be a 200 (any other status — 1xx · 3xx · another 2xx — below) and a usable token response, judged in this order:
      * no OAuth error response (below), labelled `application/json` (`GRANT_CONTENT_TYPE` — the token rule, `TokenContentType`,
      * whatever the body), strict UTF-8 JSON (`GRANT_NOT_JSON`) in which no object names a member twice
-     * (`GRANT_REPEATED_NAME` — `JsonMembers`; such a body has no `error` that counts either), an object with a string
+     * (`GRANT_REPEATED_NAME` — `JsonMembers`; such a body has no `error` that counts either), no `id_token` over the
+     * validator's cap (`GRANT_ID_TOKEN` — `IdTokenCap`), an object with a string
      * `access_token` (`GRANT_NO_TOKEN`), that token a b64token that needs no
      * trimming (`GRANT_REFUSED`), and both tokens fschmtt parses readable by its parser (`GRANT_ACCESS_NOT_JWT` ·
      * `GRANT_REFRESH_NOT_JWT`). Otherwise it rejects the grant
@@ -158,6 +162,9 @@ final class BearerToken
                 }
                 if ($unusable !== null) {
                     throw new RequestException($unusable, $request, null, null, [self::REJECTION => true]);
+                }
+                if (IdTokenCap::exceeds($json)) {
+                    throw new RequestException(self::GRANT_ID_TOKEN, $request, null, null, [self::REJECTION => true]);
                 }
                 $token = \is_array($json) && !array_is_list($json) ? ($json['access_token'] ?? null) : null;
                 if (!\is_string($token)) {

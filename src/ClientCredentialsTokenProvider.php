@@ -14,6 +14,7 @@ use Xzawed\Keycloak\Exception\KeycloakAuthError;
 use Xzawed\Keycloak\Exception\KeycloakTransportError;
 use Xzawed\Keycloak\Exception\SanitizedCause;
 use Xzawed\Keycloak\Internal\BearerToken;
+use Xzawed\Keycloak\Internal\IdTokenCap;
 use Xzawed\Keycloak\Internal\JsonMembers;
 use Xzawed\Keycloak\Internal\OAuthErrorCode;
 use Xzawed\Keycloak\Internal\ResponseFailure;
@@ -111,6 +112,10 @@ final class ClientCredentialsTokenProvider implements TokenProvider
         // 본문이 무엇이든 그렇다 — JSON 이 아닌 `text/plain` 도 이 거부다(예전에는 「client-credentials failed」, 실측 main aa0a5339).
         if (!TokenContentType::isJson($response->getHeaderLine('Content-Type'))) {
             throw new KeycloakAuthError('client-credentials failed: ' . TokenContentType::REFUSED);
+        }
+        // 그다음 검증기의 상한을 넘는 id_token — 토큰을 읽기 전이다(`IdTokenCap`, 캐시하지 않는다).
+        if (IdTokenCap::exceeds($json)) {
+            throw new KeycloakAuthError('client-credentials failed: ' . IdTokenCap::REFUSED);
         }
         if (!is_array($json) || !isset($json['access_token'])) {
             $why = JsonMembers::namesAMemberTwice($raw) ? ': ' . JsonMembers::REFUSED_TOKEN : '';
