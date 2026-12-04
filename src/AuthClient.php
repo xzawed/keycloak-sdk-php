@@ -14,6 +14,7 @@ use Xzawed\Keycloak\Exception\KeycloakException;
 use Xzawed\Keycloak\Exception\KeycloakTransportError;
 use Xzawed\Keycloak\Exception\SanitizedCause;
 use Xzawed\Keycloak\Exception\TokenValidationError;
+use Xzawed\Keycloak\Internal\JsonMembers;
 use Xzawed\Keycloak\Internal\LogoutAnswer;
 use Xzawed\Keycloak\Internal\OAuthErrorCode;
 use Xzawed\Keycloak\Internal\PkceKeycloakProvider;
@@ -239,7 +240,7 @@ final class AuthClient
         if ($body === null) {
             throw self::introspectionTooLarge();
         }
-        $json = json_decode($body, true);
+        $json = JsonMembers::decode($body);   // 같은 이름을 두 번 실은 객체가 있으면 null — 그 본문의 `error` 는 세지 않는다
         // 성공은 200 뿐이다(SDK 의 규칙 — RFC 7662 §2.2 는 상태를 정하지 않고 그 예와 Keycloak 이 200 이다) — 다른 2xx 는 오류 상태처럼
         // 실패한다: 같은 문구 · 본문이 실은 코드, 본문의 나머지는 읽지
         // 않는다(`ResponseFailure::of` — 등록부 token-success-status-range-divergent). 그 판정이 JSON 판독보다 앞이다(400 도 그렇다).
@@ -255,6 +256,7 @@ final class AuthClient
         // 그 밖의 200 은 `application/json` 일 때만 결과다 — 본문을 읽기 전이라 JSON 이 아닌 본문도 그 거부다(판정 · 문구는
         // `TokenContentType::requireIntrospectionJson` 이 갖는다 — 이 파일은 통합으로만 재는 경계라 실서버가 안 밟는 거부 줄을 두지 않는다).
         TokenContentType::requireIntrospectionJson($response->getHeaderLine('Content-Type'));
+        JsonMembers::requireUniqueIntrospection($body);   // 그다음 같은 이름 둘 — 판정 · 문구는 거기 있다(같은 까닭)
         if (!is_array($json)) {
             throw new KeycloakAuthError('introspection returned non-JSON');
         }

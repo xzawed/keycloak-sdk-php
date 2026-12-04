@@ -14,6 +14,7 @@ use Xzawed\Keycloak\Exception\KeycloakAuthError;
 use Xzawed\Keycloak\Exception\KeycloakTransportError;
 use Xzawed\Keycloak\Exception\SanitizedCause;
 use Xzawed\Keycloak\Internal\BearerToken;
+use Xzawed\Keycloak\Internal\JsonMembers;
 use Xzawed\Keycloak\Internal\OAuthErrorCode;
 use Xzawed\Keycloak\Internal\ResponseFailure;
 use Xzawed\Keycloak\Internal\ResponseStalled;
@@ -96,18 +97,25 @@ final class ClientCredentialsTokenProvider implements TokenProvider
         if ($raw === null) {
             throw new KeycloakTransportError(sprintf('token response exceeds %d bytes', TokenResponseCap::TOKEN_RESPONSE_MAX_BYTES));
         }
-        $json = json_decode($raw, true);
+        // 같은 이름을 두 번 실은 객체가 있으면 아무 멤버도 읽지 않는다(`JsonMembers::decode` → null — 오류 상태도 코드가 없다).
+        $json = JsonMembers::decode($raw);
         // 200 이어도 `error` 를 실은 본문은 오류 응답이다(`OAuthErrorCode::isErrorResponse`) — 옆의 access_token 을 보기 전에 판정해
         // 그 토큰은 돌려주지도 캐시하지도 않는다.
-        if ($response->getStatusCode() !== 200 || !is_array($json) || OAuthErrorCode::isErrorResponse($json) || !isset($json['access_token'])) {
+        if ($response->getStatusCode() !== 200 || OAuthErrorCode::isErrorResponse($json)) {
             // ⚠️ `error` 도 응답 본문이다 — 코드 모양이고 보낸 시크릿과 겹치지 않을 때만 공개 프로퍼티로 싣는다(`OAuthErrorCode`).
             $oauth = OAuthErrorCode::carried(is_array($json) ? ($json['error'] ?? null) : null, $this->config->clientSecret);
 
             throw new KeycloakAuthError('client-credentials failed', oauthError: $oauth);
         }
         // 오류 응답이 아닌 200 은 `application/json` 일 때만 토큰이다(`TokenContentType` — 그랜트 셋과 한 판정) — 캐시하지 않는다.
+        // 본문이 무엇이든 그렇다 — JSON 이 아닌 `text/plain` 도 이 거부다(예전에는 「client-credentials failed」, 실측 main aa0a5339).
         if (!TokenContentType::isJson($response->getHeaderLine('Content-Type'))) {
             throw new KeycloakAuthError('client-credentials failed: ' . TokenContentType::REFUSED);
+        }
+        if (!is_array($json) || !isset($json['access_token'])) {
+            $why = JsonMembers::namesAMemberTwice($raw) ? ': ' . JsonMembers::REFUSED_TOKEN : '';
+
+            throw new KeycloakAuthError('client-credentials failed' . $why);
         }
         $set = TokenSet::fromArray(self::stringKeyed($json));
         // Bearer 문법(`BearerToken`) — 밖이면 캐시하지 않는다(다음 호출이 다시 묻는다). 안이면 다듬은 값을 캐시한다.

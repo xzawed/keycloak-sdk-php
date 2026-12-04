@@ -83,10 +83,15 @@ final class PkceKeycloakProvider extends Keycloak
             throw new IdentityProviderException('OAuth error response', $response->getStatusCode(), $data);
         }
         // A 200 that is no error response is a token only when labelled application/json (`TokenContentType`) — upstream
-        // parsed `text/plain`, form-encoded and unlabelled bodies alike. A body upstream could not make an array of fails on
-        // its own afterwards ("Expected JSON"), so only an array — a would-be token — is judged here.
-        if (\is_array($data) && !TokenContentType::isJson($response->getHeaderLine('Content-Type'))) {
+        // parsed `text/plain`, form-encoded and unlabelled bodies alike. That holds whatever the body is: one upstream could
+        // not make an array of failed on its own afterwards ("Expected JSON" — `token endpoint returned unexpected
+        // response`, measured on main aa0a5339 for `text/plain` `not json`), the label is judged first now (the nine).
+        if (!TokenContentType::isJson($response->getHeaderLine('Content-Type'))) {
             throw new TokenResponseRefused('Content-Type is not application/json');
+        }
+        // A JSON body naming a member twice reaches here as its text (`parseResponse`) — no member of it is used.
+        if (\is_string($data) && JsonMembers::namesAMemberTwice($data)) {
+            throw new TokenResponseRefused('names a member more than once');   // = JsonMembers::REFUSED_TOKEN
         }
         parent::checkResponse($response, $data);
     }
@@ -138,6 +143,11 @@ final class PkceKeycloakProvider extends Keycloak
         if (!str_contains($type, 'jwt') && !str_contains($type, 'urlencoded')) {
             $parsed = json_decode($content, true);
             if (\is_array($parsed)) {
+                if (JsonMembers::namesAMemberTwice($content)) {
+                    // Some object in it names a member twice — the array kept the last value of each. Its text goes on instead,
+                    // so no member is read: an error status carries no code, a 200 is refused (`checkResponse`).
+                    return $content;
+                }
                 $object = self::stringKeyed($parsed);
                 if ($object !== null) {
                     return $object;

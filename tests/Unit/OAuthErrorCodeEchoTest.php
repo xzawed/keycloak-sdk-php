@@ -720,11 +720,11 @@ final class OAuthErrorCodeEchoTest extends TestCase
     // writes (a duplicate key, invalid UTF-8), so a router of its own serves them base64-decoded (a plain Guzzle client first
     // checks they come off the wire as written). The targets: (A) a 200 whose
     // `error` is present and neither null nor "" fails like a 400 carrying it — the lane's error class, no code unless a string
-    // the echo filter lets through, nothing in the body used (A1–A4 · B2); null and "" still succeed (A5 · A6). (C) a 2xx other
+    // the echo filter lets through, nothing in the body used (A1–A4); null and "" still succeed (A5 · A6). (C) a 2xx other
     // than 200 gets the verdict the lane gives a 400 with the same body — class and code; the message may differ only by the
-    // status number (C1 ~ C2 · C3 ~ C4). Printed, never asserted: which duplicated `error` an error status echoes (B1 · B3 · B4 —
-    // RFC 8259 §4 leaves it open) and B5 (a 200 whose duplicated `error` is a code, then "" — a parser differential the registry
-    // holds). `admin-jwt-at` is the admin lane again with `GOOD_AT` in place of `AT-ok` — the admin grant refuses an access token
+    // status number (C1 ~ C2 · C3 ~ C4). (B) a body naming `error` twice cannot be used (RFC 7493 §2.3 — `RepeatedMemberNameTest`):
+    // at 400 it carries no code (B1 · B3 · B4), at 200 it fails with no code and nothing used (B2 · B5); a body that is not UTF-8
+    // carries none either (C1 · C2). `admin-jwt-at` is the admin lane again with `GOOD_AT` in place of `AT-ok` — the admin grant refuses an access token
     // its parser (lcobucci) cannot read before it looks at anything else, so `admin` (with `AT-ok`) never succeeds and is not held
     // to the success cells; `admin-jwt-at` is.
 
@@ -818,10 +818,8 @@ final class OAuthErrorCodeEchoTest extends TestCase
                     }
                 }
             }
-            // Only B5 prints — its outcome class and whether anything in the body was used, never a code or a message (the
-            // cells' text is the assertion's message alone: CodeQL's clear-text-logging heuristic flags a line built from the
-            // OAuth code in its other languages). The first line break keeps PHPUnit's progress dots off the first line.
-            $b5 = [''];
+            // Nothing prints — the cells' text is the assertion's message alone (CodeQL's clear-text-logging heuristic flags a
+            // line built from the OAuth code in its other languages).
             foreach (['client_credentials', 'provider', 'refresh', 'exchange_code', 'introspect', 'admin', 'admin-jwt-at'] as $lane) {
                 $at = $lane === 'admin-jwt-at' ? self::GOOD_AT : 'AT-ok';
                 $rows = [];
@@ -829,11 +827,8 @@ final class OAuthErrorCodeEchoTest extends TestCase
                     self::residualState($dir, $status, $token, $introspect);
                     $rows[$id] = self::residualRecord($lane, $port, $dir, $at);
                 }
-                $used = \in_array($rows['B5'][0], ['SUCCESS', 'ADMIN-SENT-OTHER-TOKEN'], true);
-                $b5[] = "B5|php|$lane|{$rows['B5'][0]}|used=" . ($used ? 'true' : 'false');
                 array_push($wrong, ...self::residualWrong($lane, $rows));
             }
-            fwrite(STDOUT, implode("\n", $b5) . "\n");
         } finally {
             if (\is_resource($proc)) {
                 proc_terminate($proc);
@@ -848,7 +843,7 @@ final class OAuthErrorCodeEchoTest extends TestCase
     }
 
     /**
-     * Each cell of one lane that misses its target (A · B2 · C) — none means the lane meets them.
+     * Each cell of one lane that misses its target (A · B · C) — none means the lane meets them.
      *
      * @param array<string, array{string, string, string}> $rows cell → [outcome, code, message]
      *
@@ -864,10 +859,11 @@ final class OAuthErrorCodeEchoTest extends TestCase
                 $wrong[] = "$lane $cell: " . implode('|', $rows[$cell]) . ' -- wants SUCCESS';
             }
         }
-        // (A) a 200 whose `error` is a number, an object, an array, a boolean — and (B) a duplicated string one
-        foreach (['A1', 'A2', 'A3', 'A4', 'B2'] as $cell) {
+        // (A) a 200 whose `error` is a number, an object, an array, a boolean — (B) one naming `error` twice, at 200 and at 400 —
+        // and (C) an error status whose body is not UTF-8: the lane's error class, no code
+        foreach (['A1', 'A2', 'A3', 'A4', 'B1', 'B2', 'B3', 'B4', 'B5', 'C1', 'C2'] as $cell) {
             [$outcome, $code] = $rows[$cell];
-            if ($outcome !== KeycloakAuthError::class || ($cell !== 'B2' && $code !== 'null')) {
+            if ($outcome !== KeycloakAuthError::class || $code !== 'null') {
                 $wrong[] = "$lane $cell: " . implode('|', $rows[$cell]) . ' -- wants KeycloakAuthError, no code';
             }
         }

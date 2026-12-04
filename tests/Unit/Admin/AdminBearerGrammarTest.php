@@ -250,7 +250,8 @@ final class AdminBearerGrammarTest extends TestCase
             '403 access_denied' => [403, 'application/json', '{"error":"access_denied"}', $head . '403 (access_denied)', 'access_denied'],
             '404 realm missing' => [404, 'application/json', '{"error":"Realm does not exist"}', $head . '404', null],
             '409 conflict' => [409, 'application/json', '{"error":"conflict"}', $head . '409 (conflict)', 'conflict'],
-            '200 HTML' => [200, 'text/html', '<html>login</html>', self::GRANT_NOT_JSON, null],
+            // 200 이 `application/json` 이 아니면 본문이 무엇이든 Content-Type 의 거부다(`RepeatedMemberNameTest` R4 — 예전에는 GRANT_NOT_JSON).
+            '200 HTML' => [200, 'text/html', '<html>login</html>', 'admin token request failed: token response Content-Type is not application/json', null],
             '200 HTML typed as JSON' => [200, 'application/json', '<html>login</html>', self::GRANT_NOT_JSON, null],
             '200 without access_token' => [200, 'application/json', '{"token_type":"Bearer","expires_in":300}', self::GRANT_NO_TOKEN, null],
             '200 access_token not a string' => [200, 'application/json', '{"access_token":7,"token_type":"Bearer"}', self::GRANT_NO_TOKEN, null],

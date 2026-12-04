@@ -78,7 +78,7 @@ final class ResponseFailure
         } catch (\Throwable) {
             return null;   // an unreadable body carries no code — the read error does not cross the boundary
         }
-        $json = $body === null ? null : json_decode($body, true);
+        $json = $body === null ? null : JsonMembers::decode($body);   // an object naming a member twice carries no code
 
         return OAuthErrorCode::carried(\is_array($json) ? ($json['error'] ?? null) : null, ...$sent);
     }

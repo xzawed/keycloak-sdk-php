@@ -25,6 +25,7 @@ use Xzawed\Keycloak\Exception\KeycloakTransportError;
 use Xzawed\Keycloak\Exception\SanitizedCause;
 use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\BearerToken;
+use Xzawed\Keycloak\Internal\JsonMembers;
 use Xzawed\Keycloak\Internal\OAuthErrorCode;
 use Xzawed\Keycloak\Internal\ResponseFailure;
 use Xzawed\Keycloak\Internal\TokenResponseCap;
@@ -185,7 +186,7 @@ final class ErrorTranslation
     {
         try {
             // 감사한 하위 라이브러리(psr7)의 요약 — 시크·되감기를 맡고, 상한을 넘으면 꼬리표가 붙어 JSON 이 아니게 된다.
-            $error = json_decode(Message::bodySummary($e->getResponse(), self::MAX_ERROR_BODY) ?? '', true);
+            $error = JsonMembers::decode(Message::bodySummary($e->getResponse(), self::MAX_ERROR_BODY) ?? '');   // 같은 이름 둘 → 코드 없음
         } catch (\Throwable) {
             $error = null;   // 읽을 수 없는 본문 — 코드 없이 상태만 싣는다(읽기 오류가 경계를 넘지 않게).
         }
