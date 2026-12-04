@@ -42,6 +42,9 @@ final class BearerToken
     /** A 2xx grant body that is an OAuth error response all the same (`OAuthErrorCode::isErrorResponse`) — what `raw()` sees. */
     public const GRANT_OAUTH_ERROR = 'admin token request failed: the token response is an OAuth error response';
 
+    /** A 200 grant body that is no error response but not labelled `application/json` (`TokenContentType`). */
+    private const GRANT_CONTENT_TYPE = 'admin token request failed: ' . TokenContentType::REFUSED;
+
     /** A grant answered below 400 with a status other than 200 (1xx · 3xx · another 2xx) — redirects are not followed. */
     public const GRANT_STATUS = 'admin token request failed: HTTP %d';
 
@@ -70,7 +73,8 @@ final class BearerToken
     /**
      * Admin handler-stack middleware — a response below 400 to a request picked by `$isTokenGrant` (fschmtt's token grant)
      * must be a 200 (any other status — 1xx · 3xx · another 2xx — below) and a usable token response: strict UTF-8 JSON
-     * (`GRANT_NOT_JSON`), an object with a string `access_token` (`GRANT_NO_TOKEN`), that token a b64token that needs no
+     * (`GRANT_NOT_JSON`), labelled `application/json` once it is no error response (`GRANT_CONTENT_TYPE` — the token rule,
+     * `TokenContentType`), an object with a string `access_token` (`GRANT_NO_TOKEN`), that token a b64token that needs no
      * trimming (`GRANT_REFUSED`), and both tokens fschmtt parses readable by its parser (`GRANT_ACCESS_NOT_JWT` ·
      * `GRANT_REFRESH_NOT_JWT`). Otherwise it rejects the grant
      * with a Guzzle `RequestException` (that message · no response or cause) — before fschmtt stores it, so nothing is cached
@@ -135,6 +139,11 @@ final class BearerToken
                     // 2xx 의 OAuth 오류 응답 — 오류 상태의 같은 본문처럼 실패한다(이 메서드의 docblock). 응답에는 `error` 만 싣는다.
                     $error = json_encode(['error' => $json['error'] ?? null], JSON_THROW_ON_ERROR);
                     throw new BadResponseException(self::GRANT_OAUTH_ERROR, $request, $response->withBody(Utils::streamFor($error)), null, [self::REJECTION => true]);
+                }
+                if (!TokenContentType::isJson($response->getHeaderLine('Content-Type'))) {
+                    // 오류 응답이 아닌 200 은 `application/json` 일 때만 토큰이다(`TokenContentType` — auth 레인의 그랜트와 한 판정, 코드 없음).
+                    // 수정 전(main 7d942fe2)에는 text/plain · text/html · 헤더 없는 200 의 토큰을 fschmtt 가 받아 두고 admin 요청이 나갔다.
+                    throw new RequestException(self::GRANT_CONTENT_TYPE, $request, null, null, [self::REJECTION => true]);
                 }
                 $token = \is_array($json) && !array_is_list($json) ? ($json['access_token'] ?? null) : null;
                 if (!\is_string($token)) {

@@ -128,7 +128,7 @@ final class ErrorTranslation
                 throw new KeycloakTransportError($e->getMessage());
             }
             if (BearerToken::isRejection($e)) {
-                // admin 의 토큰 부여가 쓸 수 없는 2xx 를 줬다 — JSON 아님 · access_token 없음 · Bearer 문법 밖(`AdminClient` 의 미들웨어).
+                // admin 의 토큰 부여가 쓸 수 없는 2xx 를 줬다 — JSON 아님 · application/json 아님 · access_token 없음 · Bearer 문법 밖(`AdminClient` 의 미들웨어).
                 // fschmtt 가 받아 두기 전에 거부해 캐시되지 않았고 admin REST 요청은 나가지 않았다. 끝까지 온 응답이라 auth 계급이다 —
                 // auth 클라이언트의 같은 칸과 같다(등록부 token-response-class-divergent). ⚠️ 원인을 달지 않는다 — 위와 같은 이유.
                 throw new KeycloakAuthError($e->getMessage());

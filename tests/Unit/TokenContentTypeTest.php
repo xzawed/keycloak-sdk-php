@@ -33,7 +33,8 @@ use Xzawed\Keycloak\OidcEndpoints;
  *   exactly `application/json`; otherwise `KeycloakAuthError` with no code, its message ending in
  *   `token response Content-Type is not application/json` — the received value is never echoed.
  *
- * Introspection and the admin self-grant (fschmtt's own) are not this rule's.
+ * Introspection and the admin self-grant (fschmtt's own) follow the same rule in `IntrospectionContentTypeTest` and
+ * `Admin\AdminGrantContentTypeTest`.
  */
 final class TokenContentTypeTest extends TestCase
 {

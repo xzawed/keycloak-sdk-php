@@ -101,6 +101,9 @@ final class HostilePathMatrixTest extends TestCase
         'AuthClient::createAuthorizationRequest' => '네트워크 없는 인가 URL 조립 — 합성 인자(서명한 JWS)는 절대 URI 가 아니라 계약대로 state·PKCE·'
             . 'nonce 를 만들기 전에 KeycloakConfigError 다(RFC 6749 §3.1.2 · Internal\\RedirectUri). 거부와 받은 값의 조립은 '
             . 'AuthorizationRedirectUriTest 가 재고, 그 테스트의 클라이언트는 요청하면 던진다(요청 없음도 거기서 잰다).',
+        'Internal\\TokenContentType::requireIntrospectionJson' => '정적 판정기 — 받은 Content-Type 문자열만 본다(HTTP 클라이언트를 쥐지 '
+            . '않아 요청을 낼 수 없다). 합성 인자(서명한 JWS)는 application/json 이 아니라 계약대로 거부된다(Internal\\LogoutAnswer::check 와 '
+            . '같은 부류). 입구는 AuthClient::introspect 이고 동작은 IntrospectionContentTypeTest 가 잰다.',
         'Internal\\RedirectUri::check' => '정적 판정기 — 받은 문자열만 본다(HTTP 클라이언트를 쥐지 않아 요청을 낼 수 없다). 합성 인자(서명한 JWS)는 '
             . '절대 URI 가 아니라 계약대로 거부된다. 입구는 AuthClient::createAuthorizationRequest · KeycloakConfig::__construct 이고 '
             . '동작은 AuthorizationRedirectUriTest 가 잰다.',

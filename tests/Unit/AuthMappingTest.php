@@ -26,7 +26,8 @@ final class AuthMappingTest extends TestCase
     public function testIntrospectMapsActive(): void
     {
         $cfg = new KeycloakConfig(serverUrl: 'http://kc:8080', realm: 'r', clientId: 'c', clientSecret: 's');
-        $mock = new MockHandler([new Response(200, [], '{"active":true,"username":"alice","client_id":"c"}')]);
+        // labelled as Keycloak labels it — an unlabelled 200 is refused (`IntrospectionContentTypeTest` d4)
+        $mock = new MockHandler([new Response(200, ['Content-Type' => 'application/json'], '{"active":true,"username":"alice","client_id":"c"}')]);
         $guzzle = new Client(['handler' => HandlerStack::create($mock)]);
         $endpoints = new OidcEndpoints($cfg);
         // JwtValidator는 introspect에 미사용 — 최소 구성
