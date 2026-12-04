@@ -178,14 +178,22 @@ final class AuthMappingTest extends TestCase
 
     /**
      * The rule reads a JSON object — a form-encoded token response (league parses it into the same kind of array) keeps
-     * upstream's reading: `error=0` beside a token is no error there, as before. Every other non-empty `error` already failed.
+     * upstream's reading: `error=0` beside a token is no error there, so no code is carried. Every other non-empty `error`
+     * already failed. Its token is still not used — a 200 token response is `application/json` (`TokenContentTypeTest`);
+     * until 2026-12-04 this one was returned.
      */
-    public function testSuccessStatusOAuthErrorLeavesAFormEncodedTokenResponseAsItWas(): void
+    public function testSuccessStatusOAuthErrorLeavesAFormEncodedTokenResponseUncarriedAndRefused(): void
     {
         $body = 'error=0&access_token=' . self::B2_ACCESS . '&token_type=Bearer&expires_in=300';
         $auth = self::client(new MockHandler([new Response(200, ['Content-Type' => 'application/x-www-form-urlencoded'], $body)]));
 
-        self::assertSame(self::B2_ACCESS, $auth->clientCredentialsToken()->accessToken);
+        try {
+            $auth->clientCredentialsToken();
+            self::fail('a form-encoded 200 token response was used');
+        } catch (KeycloakAuthError $e) {
+            self::assertNull($e->oauthError);
+            self::assertStringEndsWith('token response Content-Type is not application/json', $e->getMessage());
+        }
     }
 
     private static function tokenBody(string $name): string

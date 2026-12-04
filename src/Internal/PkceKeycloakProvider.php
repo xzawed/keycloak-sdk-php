@@ -64,7 +64,8 @@ final class PkceKeycloakProvider extends Keycloak
      * upstream's `empty()` let them through, and the token beside them went out at a success status; in the nine a JSON
      * object with any `error` that is neither null nor `""` is an error response (`OAuthErrorCode::isErrorResponse` —
      * registry `token-response-residual-divergence` A). A form-encoded body is no JSON object, so it keeps upstream's
-     * reading. And the status decides first: a 3xx · 4xx · 5xx that carried an
+     * reading of `error` — and, being no `application/json`, its token is refused after it (`TokenContentType`). And the
+     * status decides first: a 3xx · 4xx · 5xx that carried an
      * `access_token` and no `error` went on to `createAccessToken` and the three grants succeeded with it (review leg, on
      * `origin/main` too — the provider and the admin grant already refused it) — and so did any other 2xx: 200 is a token
      * response's only success (RFC 6749 §5.1), so a 201–299 fails as the 400 with the same body does (registry
@@ -80,6 +81,12 @@ final class PkceKeycloakProvider extends Keycloak
         $json = !str_contains($this->getContentType($response), 'urlencoded');
         if ($response->getStatusCode() > 200 || \is_array($error) || (bool) $error || ($json && OAuthErrorCode::isErrorResponse($data))) {
             throw new IdentityProviderException('OAuth error response', $response->getStatusCode(), $data);
+        }
+        // A 200 that is no error response is a token only when labelled application/json (`TokenContentType`) — upstream
+        // parsed `text/plain`, form-encoded and unlabelled bodies alike. A body upstream could not make an array of fails on
+        // its own afterwards ("Expected JSON"), so only an array — a would-be token — is judged here.
+        if (\is_array($data) && !TokenContentType::isJson($response->getHeaderLine('Content-Type'))) {
+            throw new TokenResponseRefused('Content-Type is not application/json');
         }
         parent::checkResponse($response, $data);
     }

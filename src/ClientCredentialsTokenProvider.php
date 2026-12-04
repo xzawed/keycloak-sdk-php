@@ -17,6 +17,7 @@ use Xzawed\Keycloak\Internal\BearerToken;
 use Xzawed\Keycloak\Internal\OAuthErrorCode;
 use Xzawed\Keycloak\Internal\ResponseFailure;
 use Xzawed\Keycloak\Internal\ResponseStalled;
+use Xzawed\Keycloak\Internal\TokenContentType;
 use Xzawed\Keycloak\Internal\TokenResponseCap;
 
 final class ClientCredentialsTokenProvider implements TokenProvider
@@ -103,6 +104,10 @@ final class ClientCredentialsTokenProvider implements TokenProvider
             $oauth = OAuthErrorCode::carried(is_array($json) ? ($json['error'] ?? null) : null, $this->config->clientSecret);
 
             throw new KeycloakAuthError('client-credentials failed', oauthError: $oauth);
+        }
+        // 오류 응답이 아닌 200 은 `application/json` 일 때만 토큰이다(`TokenContentType` — 그랜트 셋과 한 판정) — 캐시하지 않는다.
+        if (!TokenContentType::isJson($response->getHeaderLine('Content-Type'))) {
+            throw new KeycloakAuthError('client-credentials failed: ' . TokenContentType::REFUSED);
         }
         $set = TokenSet::fromArray(self::stringKeyed($json));
         // Bearer 문법(`BearerToken`) — 밖이면 캐시하지 않는다(다음 호출이 다시 묻는다). 안이면 다듬은 값을 캐시한다.
