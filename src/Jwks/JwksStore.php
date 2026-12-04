@@ -154,8 +154,13 @@ final class JwksStore
             );
         }
         $json = json_decode($buf, true);
-        if ($response->getStatusCode() !== 200 || !is_array($json) || !isset($json['keys']) || !is_array($json['keys'])) {
-            throw new KeycloakTransportError('JWKS response invalid');
+        // ⚠️ 「JWKS response invalid」 는 접두로 남는다 — 소비자가 그 문구로 맞출 수 있다. 뒤에 원인을 붙여 503 과 깨진
+        // 본문을 가른다(예전에는 같은 문구였다). 상태를 먼저 본다 — JSON 아닌 오류 본문도 상태로 말한다.
+        if ($response->getStatusCode() !== 200) {
+            throw new KeycloakTransportError(sprintf('JWKS response invalid: HTTP %d', $response->getStatusCode()));
+        }
+        if (!is_array($json) || !isset($json['keys']) || !is_array($json['keys'])) {
+            throw new KeycloakTransportError('JWKS response invalid: body is not a JWK set');
         }
         $map = [];
         foreach ($json['keys'] as $key) {
