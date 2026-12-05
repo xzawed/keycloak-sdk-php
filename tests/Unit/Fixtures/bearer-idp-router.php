@@ -9,7 +9,8 @@ declare(strict_types=1);
  * 자리가 없다(`hostile-idp-router.php` 와 같은 이유).
  *
  * 상태는 `BG_STATE` 디렉터리의 `state.json` — `{"body_hex": 토큰 응답 본문의 hex, "status"?: 상태, "type"?: Content-Type}`.
- * `"type": null` 이면 Content-Type 을 내지 않는다(`Admin/AdminGrantContentTypeTest`).
+ * `"type": null` 이면 Content-Type 을 내지 않는다(`Admin/AdminGrantContentTypeTest`). `"admin_hex"` 가 있으면 admin GET 은
+ * 200 · `"admin_type"`(없으면 `application/json`) · 그 바이트다(`Admin/AdminRestCharsetTest`) — 없으면 `[]`.
  * 토큰 엔드포인트는 그 바이트를 그대로 낸다 — 상태 · 형식을 안 주면 200 · `application/json`(hex 인 까닭: 잘못된 UTF-8 바이트도
  * 그대로 실어야 한다). 모든 요청은 라우팅 앞에서 `requests.log` 에
  * `[메서드, 경로, Authorization 값의 hex 또는 null]` 한 줄로 남는다(hex 인 까닭: 받은 바이트를 그대로 대조한다).
@@ -59,7 +60,12 @@ if (str_ends_with($path, '/protocol/openid-connect/token')) {
     header('Content-Type: application/json');
     echo '{"systemInfo":{"version":"26.6.0"}}';
 } elseif (str_starts_with($path, '/admin/')) {
-    if ($method === 'GET') {
+    if ($method === 'GET' && is_string($state['admin_hex'] ?? null)) {
+        // `"admin_hex"` (+ `"admin_type"`) — every admin GET answers 200 with exactly these bytes under exactly this
+        // Content-Type (`Admin/AdminRestCharsetTest`; hex for the same reason as `body_hex`).
+        header('Content-Type: ' . (is_string($state['admin_type'] ?? null) ? $state['admin_type'] : 'application/json'));
+        echo (string) hex2bin($state['admin_hex']);
+    } elseif ($method === 'GET') {
         header('Content-Type: application/json');
         echo '[]';
     } else {

@@ -1,0 +1,308 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Xzawed\Keycloak\Tests\Unit\Admin;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Xzawed\Keycloak\Admin\AdminClient;
+use Xzawed\Keycloak\Exception\KeycloakException;
+use Xzawed\Keycloak\KeycloakClient;
+use Xzawed\Keycloak\KeycloakConfig;
+
+/**
+ * An admin facade read decodes a 2xx JSON body as UTF-8 JSON text whatever `charset` the Content-Type names, and never by
+ * guessing an encoding from the bytes (registry `ruby-admin-rest-charset` — python and ruby are the reference lanes). RFC
+ * 8259 §8.1: JSON exchanged between systems is UTF-8; §11: `application/json` defines no `charset` parameter. A body that is
+ * not UTF-8 JSON text — UTF-16 (either order), a leading EF BB BF, bytes that are not UTF-8, a 0x00 byte — fails exactly
+ * like a 2xx body `not json`, wherever in the body those bytes sit: inside a member the representation does not bind too.
+ *
+ * The control `not json` is measured per surface first and every refused cell must equal it (class, message, code). No
+ * message in the cause chain may quote the body. `raw()` is fschmtt itself — the facade delegates to the same
+ * `QueryExecutor` (Symfony `JsonDecode`, i.e. `json_decode`), so it is not a different reader and has no column here.
+ *
+ * The fake IdP is the `php -S` router of `AdminBearerGrammarTest` (`KeycloakClient::create()` builds its own Guzzle, so there
+ * is no handler to inject); its `admin_hex` · `admin_type` answer every admin GET with exactly those bytes.
+ */
+final class AdminRestCharsetTest extends TestCase
+{
+    /** A JWT fschmtt's parser (lcobucci) reads — the nine lanes' token (`AdminGrantContentTypeTest`). */
+    private const TOKEN = '{"access_token":"eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJleHAiOjQxMDI0NDQ4MDB9.c2ln","token_type":"Bearer","expires_in":300}';
+    private const JSON = 'application/json';
+    /** U+00E9 in UTF-8 — the letter a charset-following decoder changes (`Ã©` in latin-1). Built from bytes, no escape. */
+    private const E_ACUTE = "\xC3\xA9";
+    /** 0xC3 opens a two-byte UTF-8 sequence that 0x28 cannot end. */
+    private const BAD = "\xC3\x28";
+    private const BOM = "\xEF\xBB\xBF";
+    private const NUL = "\x00";
+    /** Fragments of the bodies served here — none may appear in a message of the cause chain. */
+    private const BODY_FRAGMENTS = ['"id"', 'username', '"name"', 'alice', '"zz"', 'not json', "\xC3", self::NUL, self::BOM];
+
+    private static string $dir = '';
+    private static int $port = 0;
+    /** @var resource|null */
+    private static $proc = null;
+
+    public static function setUpBeforeClass(): void
+    {
+        $sock = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        self::assertNotFalse($sock, "no free port: $errstr");
+        $name = (string) stream_socket_get_name($sock, false);
+        fclose($sock);
+        self::$port = (int) substr($name, (int) strrpos($name, ':') + 1);
+        self::$dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'arc-idp-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir(self::$dir));
+        self::serve(self::JSON, '[]');
+        $env = getenv();
+        $env['BG_STATE'] = self::$dir;
+        $pipes = [];
+        $proc = proc_open(
+            [PHP_BINARY, '-S', '127.0.0.1:' . self::$port, __DIR__ . '/../Fixtures/bearer-idp-router.php'],
+            [0 => ['pipe', 'r'], 1 => ['file', self::$dir . '/server.out', 'a'], 2 => ['file', self::$dir . '/server.err', 'a']],
+            $pipes,
+            self::$dir,
+            $env,
+        );
+        self::assertIsResource($proc, 'the fake IdP did not start');
+        self::$proc = $proc;
+        // ⚠️ A fatal error or exit skips tearDownAfterClass — do not leave `php -S` holding the port (AdminBearerGrammarTest).
+        register_shutdown_function(static function (): void {
+            self::stopIdp();
+        });
+        for ($i = 0; $i < 500; $i++) {
+            $c = @fsockopen('127.0.0.1', self::$port, $en, $es, 0.2);
+            if ($c !== false) {
+                fclose($c);
+
+                return;
+            }
+            usleep(20_000);
+        }
+        self::fail('the fake IdP did not come up');
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        self::stopIdp();
+    }
+
+    private static function stopIdp(): void
+    {
+        if (self::$proc !== null) {
+            proc_terminate(self::$proc);
+            proc_close(self::$proc);
+            self::$proc = null;
+        }
+        foreach (['state.json', 'requests.log', 'server.out', 'server.err'] as $f) {
+            @unlink(self::$dir . '/' . $f);
+        }
+        @rmdir(self::$dir);
+    }
+
+    /**
+     * surface → [admin path, list?, id, bound member, the call — it returns [items read, the bound member's value]].
+     *
+     * @return array<string, array{string, bool, string, string, \Closure(AdminClient): array{int, ?string}}>
+     */
+    private static function surfaces(): array
+    {
+        return [
+            'users.search (a list)' => ['/admin/realms/r/users', true, 'u1', 'username', static function (AdminClient $a): array {
+                $found = $a->users()->search();
+
+                return [$found->count(), $found->first()?->getUsername()];
+            }],
+            'users.get (an object)' => ['/admin/realms/r/users/u1', false, 'u1', 'username', static fn (AdminClient $a): array => [1, $a->users()->get('u1')->getUsername()]],
+            'groups.get (an object)' => ['/admin/realms/r/groups/g1', false, 'g1', 'name', static fn (AdminClient $a): array => [1, $a->groups()->get('g1')->getName()]],
+        ];
+    }
+
+    /** The surface's JSON text in UTF-8 — its bound member holds `$value`, `$extra` follows it inside the object. */
+    private static function text(string $surface, string $value, string $extra = ''): string
+    {
+        [, $list, $id, $member] = self::surfaces()[$surface];
+        $object = '{"id":"' . $id . '","' . $member . '":"' . $value . '"' . $extra . '}';
+
+        return $list ? '[' . $object . ']' : $object;
+    }
+
+    /** UTF-16 (no BOM) of a UTF-8 text whose characters are all below U+0800 — the texts here are ASCII and `é`. */
+    private static function utf16(string $utf8, bool $little): string
+    {
+        self::assertNotFalse(preg_match_all('/./su', $utf8, $chars), 'the text is UTF-8');
+        $out = '';
+        foreach ($chars[0] as $c) {
+            self::assertLessThanOrEqual(2, \strlen($c), 'a character below U+0800');
+            $cp = \strlen($c) === 1 ? \ord($c) : ((\ord($c[0]) & 0x1F) << 6) | (\ord($c[1]) & 0x3F);
+            $out .= $little ? \chr($cp & 0xFF) . \chr($cp >> 8) : \chr($cp >> 8) . \chr($cp & 0xFF);
+        }
+
+        return $out;
+    }
+
+    /**
+     * cell → [Content-Type, the body for a surface] — the bound member's value (`é`) is read as U+00E9.
+     *
+     * @return array<string, array{string, \Closure(string): string}>
+     */
+    private static function usedCells(): array
+    {
+        $utf8 = static fn (string $s): string => self::text($s, self::E_ACUTE);
+
+        return [
+            'n1 charset=utf-16 over UTF-8' => [self::JSON . '; charset=utf-16', $utf8],
+            'n3 charset=utf-32 over UTF-8' => [self::JSON . '; charset=utf-32', $utf8],
+            'n9 charset=iso-8859-1 over UTF-8' => [self::JSON . '; charset=iso-8859-1', $utf8],
+            'charset=utf-16le over UTF-8' => [self::JSON . '; charset=utf-16le', $utf8],
+            'control: no charset, UTF-8' => [self::JSON, $utf8],
+            'control: charset=utf-8' => [self::JSON . '; charset=utf-8', $utf8],
+        ];
+    }
+
+    /**
+     * cell → [Content-Type, the body for a surface] — the lane's error for a 2xx body `not json`.
+     *
+     * @return array<string, array{string, \Closure(string): string}>
+     */
+    private static function refusedCells(): array
+    {
+        $le = static fn (string $s): string => self::utf16(self::text($s, self::E_ACUTE), true);
+        $be = static fn (string $s): string => self::utf16(self::text($s, self::E_ACUTE), false);
+
+        return [
+            'n2 charset=utf-16le over UTF-16LE' => [self::JSON . '; charset=utf-16le', $le],
+            'n4 no charset over UTF-16LE' => [self::JSON, $le],
+            'n7 no charset over UTF-16BE' => [self::JSON, $be],
+            'charset=utf-16be over UTF-16BE' => [self::JSON . '; charset=utf-16be', $be],
+            'n5 a leading UTF-8 BOM' => [self::JSON, static fn (string $s): string => self::BOM . self::text($s, self::E_ACUTE)],
+            'n6 bytes that are not UTF-8 in the bound member' => [self::JSON, static fn (string $s): string => self::text($s, self::BAD)],
+            'bytes that are not UTF-8 in a member the type does not bind' =>
+                [self::JSON, static fn (string $s): string => self::text($s, 'alice', ',"zz":"' . self::BAD . '"')],
+            'one 0x00 inside the bound string value' => [self::JSON, static fn (string $s): string => self::text($s, 'a' . self::NUL . 'b')],
+            'one 0x00 inside a string the type does not bind' =>
+                [self::JSON, static fn (string $s): string => self::text($s, 'alice', ',"zz":"a' . self::NUL . 'b"')],
+            'control: not json' => [self::JSON, static fn (string $s): string => 'not json'],
+        ];
+    }
+
+    /** @return array<string, array{string, string}> surface, cell — only names go in, a body would ride in the trace args */
+    public static function usedRows(): array
+    {
+        return self::rows(array_keys(self::usedCells()));
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function refusedRows(): array
+    {
+        return self::rows(array_keys(self::refusedCells()));
+    }
+
+    /**
+     * @param list<string> $cells
+     * @return array<string, array{string, string}>
+     */
+    private static function rows(array $cells): array
+    {
+        $rows = [];
+        foreach (array_keys(self::surfaces()) as $surface) {
+            foreach ($cells as $cell) {
+                $rows["$surface · $cell"] = [$surface, $cell];
+            }
+        }
+
+        return $rows;
+    }
+
+    #[DataProvider('usedRows')]
+    public function testAdminRestCharsetUtf8BodyIsUsedWhateverTheCharset(string $surface, string $cell): void
+    {
+        [$type, $body] = self::usedCells()[$cell];
+        [$result, $error] = self::outcome($surface, $type, $body($surface));
+
+        self::assertNull($error, $error === null ? '' : $error::class . ': ' . $error->getMessage());
+        // U+00E9 as UTF-8 — not `Ã©` (C3 83 C2 A9), not a replacement character.
+        self::assertSame([1, self::E_ACUTE], $result, bin2hex($result[1] ?? ''));
+    }
+
+    #[DataProvider('refusedRows')]
+    public function testAdminRestCharsetBodyNotUtf8JsonIsTheNotJsonError(string $surface, string $cell): void
+    {
+        [, $notJson] = self::outcome($surface, self::JSON, 'not json');
+        self::assertInstanceOf(KeycloakException::class, $notJson, "the control: a 2xx body `not json` fails on $surface");
+        self::assertQuotesNoBody($notJson);
+
+        [$type, $body] = self::refusedCells()[$cell];
+        [$result, $error] = self::outcome($surface, $type, $body($surface));
+
+        self::assertNotNull($error, 'used: ' . json_encode($result, JSON_INVALID_UTF8_SUBSTITUTE));
+        self::assertSame(
+            [$notJson::class, $notJson->getMessage(), $notJson->getCode()],
+            [$error::class, $error->getMessage(), $error->getCode()],
+            'the same error as a 2xx body `not json`',
+        );
+        self::assertQuotesNoBody($error);
+    }
+
+    /**
+     * One facade call on a new client against the fake whose admin GETs answer 200 with `$type` and `$body` — [the value it
+     * read, null] or [null, the SDK exception]. The admin GET must have gone out (else the error is not this body's).
+     *
+     * @return array{?array{int, ?string}, ?KeycloakException}
+     */
+    private static function outcome(string $surface, string $type, string $body): array
+    {
+        [$path, , , , $call] = self::surfaces()[$surface];
+        self::serve($type, $body);
+        $admin = KeycloakClient::create(new KeycloakConfig('http://127.0.0.1:' . self::$port, 'r', 'c', 's', readTimeout: 10.0))->admin();
+        $result = null;
+        $error = null;
+        try {
+            $result = $call($admin);
+        } catch (KeycloakException $e) {
+            $error = $e;
+        }
+        self::assertContains($path, self::adminRequests(), 'the admin GET went out');
+
+        return [$result, $error];
+    }
+
+    /** Token grants as `TOKEN`; every admin GET answers 200 with exactly this Content-Type and body. The log is cleared. */
+    private static function serve(string $type, string $body): void
+    {
+        file_put_contents(self::$dir . '/state.json', json_encode([
+            'body_hex' => bin2hex(self::TOKEN),
+            'admin_hex' => bin2hex($body),
+            'admin_type' => $type,
+        ], JSON_THROW_ON_ERROR));
+        @unlink(self::$dir . '/requests.log');
+    }
+
+    /** @return list<string> the paths of the admin REST requests the fake IdP received — the grant excluded */
+    private static function adminRequests(): array
+    {
+        $out = [];
+        $log = @file(self::$dir . '/requests.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        foreach ($log === false ? [] : $log as $line) {
+            $r = json_decode($line, true);
+            if (\is_array($r) && \is_string($r[1] ?? null) && str_starts_with($r[1], '/admin/')) {
+                $out[] = $r[1];
+            }
+        }
+
+        return $out;
+    }
+
+    /** No message of the cause chain holds a fragment of a body served here. */
+    private static function assertQuotesNoBody(\Throwable $e): void
+    {
+        for ($x = $e, $i = 0; $x !== null && $i < 10; $x = $x->getPrevious(), $i++) {
+            foreach (self::BODY_FRAGMENTS as $fragment) {
+                self::assertFalse(
+                    str_contains($x->getMessage(), $fragment),
+                    'the message of ' . $x::class . ' quotes the body (' . bin2hex($fragment) . ')',
+                );
+            }
+        }
+    }
+}
