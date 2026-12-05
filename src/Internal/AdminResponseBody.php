@@ -59,7 +59,8 @@ use Psr\Http\Message\StreamInterface;
  * `KeycloakAdminError` with the status, as it does a 4xx without a class of its own. It is decided when the request is
  * sent, so every request of the call — fschmtt's re-GET after an import or update too — is judged the same way.
  * The same facade call passes a 2xx to a GET on to fschmtt only when its media type is `application/json`
- * (`refuseNotJsonMedia` — batch v).
+ * (`refuseNotJsonMedia` — batch v), and the GET of a facade read (`shaped()`) only when the body's top-level JSON value
+ * has the read's shape (`refuseOtherShape` — batch w).
  * ⚠️ A `raw()` call is not a facade call: it keeps fschmtt's reading of a 3xx (and of any 2xx media type). The count of running facade calls is
  * process-wide state, so a `raw()` request sent while a facade call is running elsewhere in the process — possible only
  * where calls interleave, as coroutines can — is refused as well.
@@ -68,8 +69,17 @@ use Psr\Http\Message\StreamInterface;
  */
 final class AdminResponseBody
 {
+    /** A list read's shape — its 2xx body's top-level JSON value is an array (`shaped()`). */
+    public const LIST = '[';
+
+    /** A get read's shape — its 2xx body's top-level JSON value is an object (`shaped()`). */
+    public const OBJECT = '{';
+
     /** 지금 도는 파사드 호출의 수 — `facadeCall()` 이 세고, 미들웨어가 요청을 보낼 때 읽는다(클래스 docblock). */
     private static int $facadeCalls = 0;
+
+    /** 지금 도는 파사드 읽기의 모양(`LIST` · `OBJECT`) — `shaped()` 가 세우고, 미들웨어가 요청을 보낼 때 읽는다. */
+    private static ?string $shape = null;
 
     /**
      * Runs one admin facade call — a 3xx answer to any request it sends is refused (class docblock).
@@ -92,6 +102,32 @@ final class AdminResponseBody
     }
 
     /**
+     * Runs the GET of one facade read inside a facade call — the 2xx body of a GET it sends is passed on to fschmtt only
+     * when its top-level JSON value has `$shape` (`refuseOtherShape`). fschmtt maps any JSON value into a representation
+     * or collection (a string read as a get → an empty User · an object read as a list → a collection of empty Users),
+     * so the shape is judged here, on the body before fschmtt decodes it. Keycloak 26.6 answers the ten facade reads
+     * with an array (list) or an object (get).
+     *
+     * ⚠️ Only the read's own GET may run inside — not fschmtt's version detection (`GET /admin/serverinfo`, an object
+     * whatever the read), which `Admin\ErrorTranslation::read` runs first. The same process-wide caveat as `facadeCall()`.
+     *
+     * @template T
+     * @param self::LIST|self::OBJECT $shape
+     * @param callable():T $fn
+     * @return T
+     */
+    public static function shaped(string $shape, #[\SensitiveParameter] callable $fn): mixed
+    {
+        $outer = self::$shape;
+        self::$shape = $shape;
+        try {
+            return $fn();
+        } finally {
+            self::$shape = $outer;
+        }
+    }
+
+    /**
      * Admin handler-stack middleware — requests picked by `$isTokenRequest` (fschmtt's token grant) are sent as they are.
      *
      * @param \Closure(RequestInterface): bool $isTokenRequest
@@ -104,6 +140,7 @@ final class AdminResponseBody
                 return self::promise($handler($request, $options));
             }
             $facade = self::$facadeCalls > 0;   // 파사드 호출이 보내는 요청 — 그 답의 3xx 를 거부한다(클래스 docblock)
+            $shape = $facade ? self::$shape : null;   // 파사드 읽기의 GET — 그 2xx 본문의 최상위 모양(`shaped()`)
             $direct = !self::mayUseProxy($options);   // 프록시가 끼어들 수 있으면 머리에서 끊지 않는다 — 클래스 docblock
             $head = null;     // 최종 응답의 머리
             $error = false;   // 300 이상 — 본문을 상한에서 자른다
@@ -153,9 +190,9 @@ final class AdminResponseBody
 
                     return Create::rejectionFor($reason);
                 },
-            )->then(static function (ResponseInterface $response) use ($request, $facade): ResponseInterface {
+            )->then(static function (ResponseInterface $response) use ($request, $facade, $shape): ResponseInterface {
                 // 본문을 붙든 뒤에 본다 — 위의 두 갈래(끝까지 온 응답 · 상한에서 끊고 되살린 머리)가 같이 지난다.
-                return $facade ? self::refuseNotJsonMedia($request, self::refuseRedirect($request, $response)) : $response;
+                return $facade ? self::refuseOtherShape($request, self::refuseNotJsonMedia($request, self::refuseRedirect($request, $response)), $shape) : $response;
             });
         };
     }
@@ -197,6 +234,59 @@ final class AdminResponseBody
         }
 
         return $response;
+    }
+
+    /**
+     * 파사드 읽기(`shaped()`)의 GET 이 받은 2xx 는 본문의 최상위 JSON 값이 그 읽기의 모양일 때만 fschmtt 에 넘긴다(묶음 w — 목록은
+     * 배열, get 은 객체; `null` 도 아니다). 미디어 타입 판정(`refuseNotJsonMedia`) 뒤에 선다. 던지는 것은 그것과 같은 그물로 가
+     * `not json` 과 같은 형 · 메시지 · 코드 · 상태다 — 본문의 값은 싣지 않는다.
+     *
+     * 거부하는 것은 **완전한 JSON 텍스트**인데 최상위가 다른 모양인 본문뿐이다. 최상위 값은 JSON 공백(RFC 8259 §2 — SP · HTAB ·
+     * LF · CR) 뒤의 첫 바이트가 정한다(배열은 `[`, 객체는 `{` 로만 열린다) — 그것이 맞으면 더 보지 않는다(그 뒤가 JSON 이 아니면
+     * fschmtt 가 푼다). 맞지 않으면 본문 전체가 JSON 텍스트인지 fschmtt 와 같은 판정(`json_validate`, 깊이 512 — Symfony
+     * `JsonDecode` 의 기본)으로 본다: JSON 텍스트가 아닌 본문(`not json` · `[x` · 잘린 본문 · 빈 본문 · BOM · UTF-8 아님)은
+     * main 그대로 fschmtt 의 디코더로 가 같은 오류 · 같은 원인 사본이 된다(리뷰 지적 — 첫 바이트만 보면 `not json` 의 원인이
+     * 바뀌었다). 전체를 읽는 것은 모양이 틀린 본문뿐이다 — fschmtt 도 그 본문을 통째로 읽는다.
+     */
+    private static function refuseOtherShape(RequestInterface $request, ResponseInterface $response, ?string $shape): ResponseInterface
+    {
+        $status = $response->getStatusCode();
+        if ($shape === null || $request->getMethod() !== 'GET' || $status < 200 || $status >= 300) {
+            return $response;
+        }
+        $body = $response->getBody();
+        if (self::opening($body) !== $shape && self::isJsonText($body)) {
+            throw new \UnexpectedValueException('admin response JSON top-level value is not the shape of the read');
+        }
+
+        return $response;
+    }
+
+    /** 본문 전체가 JSON 텍스트인가 — fschmtt 가 푸는 깊이(512)로. 읽은 뒤 되감는다. */
+    private static function isJsonText(StreamInterface $body): bool
+    {
+        $body->rewind();
+        $text = $body->getContents();
+        $body->rewind();
+
+        return json_validate($text, 512);
+    }
+
+    /** 본문의 JSON 공백 뒤 첫 바이트(없으면 `''`) — 읽은 뒤 되감아 fschmtt 가 처음부터 읽게 한다. 읽기는 `''` 에서 멈춘다(`eof()` 만으로는 돈다). */
+    private static function opening(StreamInterface $body): string
+    {
+        $body->rewind();
+        $first = '';
+        while (($chunk = $body->read(8192)) !== '') {
+            $skip = strspn($chunk, " \t\n\r");
+            if ($skip < \strlen($chunk)) {
+                $first = $chunk[$skip];
+                break;
+            }
+        }
+        $body->rewind();
+
+        return $first;
     }
 
     /**

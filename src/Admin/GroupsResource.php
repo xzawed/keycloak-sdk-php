@@ -7,6 +7,7 @@ namespace Xzawed\Keycloak\Admin;
 use Fschmtt\Keycloak\Keycloak;
 use Fschmtt\Keycloak\Representation\Group;
 use Fschmtt\Keycloak\Collection\GroupCollection;
+use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\EncodableBody;
 
 final class GroupsResource
@@ -38,12 +39,12 @@ final class GroupsResource
 
     public function get(string $groupId): Group
     {
-        return ErrorTranslation::call(fn (): Group => $this->kc->groups()->get($this->realm, $groupId));
+        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Group => $this->kc->groups()->get($this->realm, $groupId));
     }
 
     public function all(): GroupCollection
     {
-        return ErrorTranslation::call(fn (): GroupCollection => $this->kc->groups()->all($this->realm));
+        return ErrorTranslation::read(AdminResponseBody::LIST, $this->kc->getVersion(...), fn (): GroupCollection => $this->kc->groups()->all($this->realm));
     }
 
     public function delete(string $groupId): void

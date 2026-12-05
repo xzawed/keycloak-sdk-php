@@ -4,10 +4,19 @@ declare(strict_types=1);
 
 namespace Xzawed\Keycloak\Tests\Unit\Admin;
 
+use Fschmtt\Keycloak\Collection\Collection;
+use Fschmtt\Keycloak\Representation\Representation;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Xzawed\Keycloak\Admin\AdminClient;
+use Xzawed\Keycloak\Admin\ClientsResource;
+use Xzawed\Keycloak\Admin\GroupsResource;
+use Xzawed\Keycloak\Admin\RealmsResource;
+use Xzawed\Keycloak\Admin\RolesResource;
+use Xzawed\Keycloak\Admin\UsersResource;
+use Xzawed\Keycloak\Exception\KeycloakAdminError;
 use Xzawed\Keycloak\Exception\KeycloakException;
+use Xzawed\Keycloak\Exception\SanitizedCause;
 use Xzawed\Keycloak\KeycloakClient;
 use Xzawed\Keycloak\KeycloakConfig;
 
@@ -32,6 +41,13 @@ use Xzawed\Keycloak\KeycloakConfig;
  * §2: `JSON-text = ws value ws`). Those cells hold `v-marker` in the bound member and compare with the same `not json`
  * control. A 204 holds no content (RFC 9110 §15.3.5), so a facade read answered 204 is that same error, with or without a
  * Content-Type.
+ *
+ * Batch w adds the top-level shape, on every one of the ten facade reads (`reads()` — a guard below keeps it complete): a
+ * list read uses an `application/json` body only when its top-level value is a JSON array, a get read only when it is a
+ * JSON object. Any other top-level value (`null` included) is the same `not json` error, compared with the control on the
+ * same read (class, message, code, admin status). Keycloak 26.6 answers all ten with that shape; fschmtt maps any value
+ * into a representation or collection (a string read as a get → an empty User · an object read as a list → a collection of
+ * empty Users). A body that is no JSON text — the control `not json` itself — still reaches fschmtt's decoder, as on main.
  */
 final class AdminRestCharsetTest extends TestCase
 {
@@ -46,8 +62,10 @@ final class AdminRestCharsetTest extends TestCase
     private const NUL = "\x00";
     /** The marker the batch v bodies hold in the bound member — read back when used, quoted by no error. */
     private const MARKER = 'v-marker';
+    /** The marker the batch w bodies hold — read back when used, quoted by no error. */
+    private const W_MARKER = 'w-marker';
     /** Fragments of the bodies served here — none may appear in a message of the cause chain. */
-    private const BODY_FRAGMENTS = ['"id"', 'username', '"name"', 'alice', '"zz"', 'not json', "\xC3", self::NUL, self::BOM, self::MARKER];
+    private const BODY_FRAGMENTS = ['"id"', 'username', '"name"', 'alice', '"zz"', 'not json', "\xC3", self::NUL, self::BOM, self::MARKER, self::W_MARKER];
 
     private static string $dir = '';
     private static int $port = 0;
@@ -126,6 +144,46 @@ final class AdminRestCharsetTest extends TestCase
             'users.get (an object)' => ['/admin/realms/r/users/u1', false, 'u1', 'username', static fn (AdminClient $a): array => [1, $a->users()->get('u1')->getUsername()]],
             'groups.get (an object)' => ['/admin/realms/r/groups/g1', false, 'g1', 'name', static fn (AdminClient $a): array => [1, $a->groups()->get('g1')->getName()]],
         ];
+    }
+
+    /**
+     * Batch w — the ten facade reads, named as the facade names them: read → [admin path, list?, the call — it returns
+     * [items read, the (first) item's id]].
+     *
+     * @return array<string, array{string, bool, \Closure(AdminClient): array{int, ?string}}>
+     */
+    private static function reads(): array
+    {
+        return [
+            'users.search' => ['/admin/realms/r/users', true, static fn (AdminClient $a): array => self::listed($a->users()->search())],
+            'users.get' => ['/admin/realms/r/users/u1', false, static fn (AdminClient $a): array => [1, self::idOf($a->users()->get('u1'))]],
+            'clients.all' => ['/admin/realms/r/clients', true, static fn (AdminClient $a): array => self::listed($a->clients()->all())],
+            'clients.get' => ['/admin/realms/r/clients/c1', false, static fn (AdminClient $a): array => [1, self::idOf($a->clients()->get('c1'))]],
+            'realms.all' => ['/admin/realms', true, static fn (AdminClient $a): array => self::listed($a->realms()->all())],
+            'realms.get' => ['/admin/realms/r2', false, static fn (AdminClient $a): array => [1, self::idOf($a->realms()->get('r2'))]],
+            'roles.all' => ['/admin/realms/r/roles', true, static fn (AdminClient $a): array => self::listed($a->roles()->all())],
+            'roles.get' => ['/admin/realms/r/roles/role1', false, static fn (AdminClient $a): array => [1, self::idOf($a->roles()->get('role1'))]],
+            'groups.all' => ['/admin/realms/r/groups', true, static fn (AdminClient $a): array => self::listed($a->groups()->all())],
+            'groups.get' => ['/admin/realms/r/groups/g1', false, static fn (AdminClient $a): array => [1, self::idOf($a->groups()->get('g1'))]],
+        ];
+    }
+
+    /**
+     * @template T of Representation
+     * @param Collection<T> $found
+     * @return array{int, ?string}
+     */
+    private static function listed(Collection $found): array
+    {
+        return [$found->count(), self::idOf($found->first())];
+    }
+
+    /** The `id` the representation holds — Role declares no `getId()`, so it is read the same way for all five. */
+    private static function idOf(?Representation $item): ?string
+    {
+        $id = $item?->jsonSerialize()['id'] ?? null;
+
+        return \is_string($id) ? $id : null;
     }
 
     /** The surface's JSON text in UTF-8 — its bound member holds `$value`, `$extra` follows it inside the object. */
@@ -252,6 +310,77 @@ final class AdminRestCharsetTest extends TestCase
         ];
     }
 
+    /**
+     * Batch w — cell → an `application/json` body whose top-level value is not the shape of a list read (`$list`) or of a get
+     * read.
+     *
+     * @return array<string, string>
+     */
+    private static function shapeRefusedCells(bool $list): array
+    {
+        $marker = '{"id":"' . self::W_MARKER . '"}';
+
+        return $list ? [
+            'null' => 'null',
+            'an empty object' => '{}',
+            'an object holding the marker' => $marker,
+            'a string' => '"' . self::W_MARKER . '"',
+            'a number' => '0',
+            'true' => 'true',
+        ] : [
+            'null' => 'null',
+            'an empty array' => '[]',
+            'an array holding the marker' => '[' . $marker . ']',
+            'a string' => '"' . self::W_MARKER . '"',
+            'a number' => '0',
+            'false' => 'false',
+        ];
+    }
+
+    /**
+     * Batch w — cell → [an `application/json` body of the read's shape, what the read returns].
+     *
+     * @return array<string, array{string, array{int, ?string}}>
+     */
+    private static function shapeUsedCells(bool $list): array
+    {
+        $marker = '{"id":"' . self::W_MARKER . '"}';
+
+        return $list ? [
+            'control: an empty array' => ['[]', [0, null]],
+            'control: an array holding the marker' => ['[' . $marker . ']', [1, self::W_MARKER]],
+        ] : [
+            'control: an empty object' => ['{}', [1, null]],
+            'control: an object holding the marker' => [$marker, [1, self::W_MARKER]],
+        ];
+    }
+
+    /** @return array<string, array{string, string}> read, cell — every read with every cell of its kind */
+    public static function shapeRefusedRows(): array
+    {
+        $rows = [];
+        foreach (self::reads() as $read => [, $list]) {
+            foreach (array_keys(self::shapeRefusedCells($list)) as $cell) {
+                $rows["$read · $cell"] = [$read, $cell];
+            }
+        }
+
+        return $rows;
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function shapeUsedRows(): array
+    {
+        $rows = [];
+        foreach (self::reads() as $read => [, $list]) {
+            foreach (array_keys(self::shapeUsedCells($list)) as $cell) {
+                $rows["$read · $cell"] = [$read, $cell];
+            }
+        }
+
+        return $rows;
+    }
+
     /** @return array<string, array{string, string}> surface, cell — only names go in, a body would ride in the trace args */
     public static function usedRows(): array
     {
@@ -349,9 +478,106 @@ final class AdminRestCharsetTest extends TestCase
         self::assertRefusedLikeNotJson($surface, self::noContentCells()[$cell], '', 204);
     }
 
+    #[DataProvider('shapeRefusedRows')]
+    public function testAdminRestCharsetTopLevelValueNotTheReadsShapeIsTheNotJsonError(string $read, string $cell): void
+    {
+        self::assertRefusedLikeNotJson($read, self::JSON, self::shapeRefusedCells(self::reads()[$read][1])[$cell]);
+    }
+
+    #[DataProvider('shapeUsedRows')]
+    public function testAdminRestCharsetTopLevelValueOfTheReadsShapeIsUsed(string $read, string $cell): void
+    {
+        [$body, $expected] = self::shapeUsedCells(self::reads()[$read][1])[$cell];
+        [$result, $error] = self::outcome($read, self::JSON, $body);
+
+        self::assertNull($error, $error === null ? '' : $error::class . ': ' . $error->getMessage());
+        self::assertSame($expected, $result);
+    }
+
+    /**
+     * The shape table holds every facade read — a public method of the five resources that returns a representation or a
+     * collection. `import` is not a read: it is a write (POST) whose re-GET hands the created representation back.
+     */
+    public function testAdminRestCharsetShapeTableHoldsEveryFacadeRead(): void
+    {
+        $found = [];
+        $resources = ['users' => UsersResource::class, 'clients' => ClientsResource::class, 'realms' => RealmsResource::class, 'roles' => RolesResource::class, 'groups' => GroupsResource::class];
+        foreach ($resources as $name => $class) {
+            foreach ((new \ReflectionClass($class))->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
+                $type = $method->getReturnType();
+                $returned = $type instanceof \ReflectionNamedType ? $type->getName() : '';
+                if ($method->getName() !== 'import' && (is_a($returned, Representation::class, true) || is_a($returned, Collection::class, true))) {
+                    $found[] = "$name." . $method->getName();
+                }
+            }
+        }
+        sort($found);
+        $table = array_keys(self::reads());
+        sort($table);
+
+        self::assertSame($found, $table);
+        self::assertCount(10, $table);
+    }
+
+    /**
+     * Batch w — cell → an `application/json` body that is no JSON text, whatever its first byte: the shape check leaves it to
+     * fschmtt's decoder.
+     *
+     * @return array<string, string>
+     */
+    private static function noJsonTextCells(): array
+    {
+        return [
+            'control: not json' => 'not json',
+            'an array opening, then no JSON' => '[x',
+            'an object opening, then no JSON' => '{x',
+            'a truncated array' => '[{"id":"' . self::W_MARKER . '"}',
+            'a truncated object' => '{"id":"' . self::W_MARKER . '"',
+        ];
+    }
+
+    /** @return array<string, array{string, string}> read, cell */
+    public static function noJsonTextRows(): array
+    {
+        $rows = [];
+        foreach (array_keys(self::reads()) as $read) {
+            foreach (array_keys(self::noJsonTextCells()) as $cell) {
+                $rows["$read · $cell"] = [$read, $cell];
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * A body that is no JSON text — the `not json` control itself — is not changed by the shape check: it still reaches
+     * fschmtt's decoder, as on main. The tuple is a literal measured on main 2c48156a (all ten reads × these five bodies gave
+     * it): the class, message, code and admin status of the SDK error, and its `getPrevious()` — the sanitized copy of
+     * fschmtt's (Symfony serializer) decode failure.
+     */
+    #[DataProvider('noJsonTextRows')]
+    public function testAdminRestCharsetNoJsonTextIsMainsDecoderErrorOnEveryRead(string $read, string $cell): void
+    {
+        [$result, $error] = self::outcome($read, self::JSON, self::noJsonTextCells()[$cell]);
+
+        self::assertNotNull($error, 'used: ' . json_encode($result));
+        $previous = $error->getPrevious();
+        self::assertSame(
+            [
+                KeycloakAdminError::class,
+                'admin request failed unexpectedly',
+                0,
+                null,
+                SanitizedCause::class,
+                'Symfony\Component\Serializer\Exception\NotEncodableValueException: (message withheld: thrown outside the audited libraries)',
+            ],
+            [$error::class, $error->getMessage(), $error->getCode(), self::statusOf($error), $previous === null ? null : $previous::class, $previous?->getMessage()],
+        );
+    }
+
     /**
      * The pinned comparison rule — on this surface, the `not json` control first, then the cell, answered `$status`, must give
-     * the same error (class, message, code), quoting no body.
+     * the same error (class, message, code, admin status), quoting no body.
      */
     private static function assertRefusedLikeNotJson(string $surface, ?string $type, string $body, int $status = 200): void
     {
@@ -363,11 +589,17 @@ final class AdminRestCharsetTest extends TestCase
 
         self::assertNotNull($error, 'used: ' . json_encode($result, JSON_INVALID_UTF8_SUBSTITUTE));
         self::assertSame(
-            [$notJson::class, $notJson->getMessage(), $notJson->getCode()],
-            [$error::class, $error->getMessage(), $error->getCode()],
+            [$notJson::class, $notJson->getMessage(), $notJson->getCode(), self::statusOf($notJson)],
+            [$error::class, $error->getMessage(), $error->getCode(), self::statusOf($error)],
             'the same error as a 2xx body `not json`',
         );
         self::assertQuotesNoBody($error);
+    }
+
+    /** The admin status an SDK error carries — `KeycloakAdminError::getStatusCode()`; other classes carry none. */
+    private static function statusOf(KeycloakException $e): int|string|null
+    {
+        return $e instanceof KeycloakAdminError ? $e->getStatusCode() : 'no admin status';
     }
 
     /**
@@ -379,7 +611,7 @@ final class AdminRestCharsetTest extends TestCase
      */
     private static function outcome(string $surface, ?string $type, string $body, int $status = 200): array
     {
-        [$path, , , , $call] = self::surfaces()[$surface];
+        [$path, $call] = self::target($surface);
         self::serve($type, $body, $status);
         $admin = KeycloakClient::create(new KeycloakConfig('http://127.0.0.1:' . self::$port, 'r', 'c', 's', readTimeout: 10.0))->admin();
         $result = null;
@@ -392,6 +624,22 @@ final class AdminRestCharsetTest extends TestCase
         self::assertContains($path, self::adminRequests(), 'the admin GET went out');
 
         return [$result, $error];
+    }
+
+    /**
+     * [admin path, the call] of a charset surface (`surfaces()`) or a batch w read (`reads()`).
+     *
+     * @return array{string, \Closure(AdminClient): array{int, ?string}}
+     */
+    private static function target(string $name): array
+    {
+        $surfaces = self::surfaces();
+        if (isset($surfaces[$name])) {
+            return [$surfaces[$name][0], $surfaces[$name][4]];
+        }
+        [$path, , $call] = self::reads()[$name];
+
+        return [$path, $call];
     }
 
     /**

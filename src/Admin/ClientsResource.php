@@ -8,6 +8,7 @@ use Fschmtt\Keycloak\Keycloak;
 use Fschmtt\Keycloak\Http\Criteria;
 use Fschmtt\Keycloak\Representation\Client;
 use Fschmtt\Keycloak\Collection\ClientCollection;
+use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\EncodableBody;
 
 final class ClientsResource
@@ -44,13 +45,13 @@ final class ClientsResource
 
     public function get(string $clientUuid): Client
     {
-        return ErrorTranslation::call(fn (): Client => $this->kc->clients()->get($this->realm, $clientUuid));
+        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Client => $this->kc->clients()->get($this->realm, $clientUuid));
     }
 
     /** ⚠️ The search criteria go into the query — just as the cause copy strips the URL's query, they are hidden from a failure error's trace arguments too. */
     public function all(#[\SensitiveParameter] ?Criteria $criteria = null): ClientCollection
     {
-        return ErrorTranslation::call(fn (): ClientCollection => $this->kc->clients()->all($this->realm, $criteria));
+        return ErrorTranslation::read(AdminResponseBody::LIST, $this->kc->getVersion(...), fn (): ClientCollection => $this->kc->clients()->all($this->realm, $criteria));
     }
 
     public function delete(string $clientUuid): void

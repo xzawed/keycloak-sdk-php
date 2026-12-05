@@ -158,6 +158,32 @@ final class ErrorTranslation
     }
 
     /**
+     * One facade read — `call()`, whose read GET is used only when its 2xx body's top-level JSON value has `$shape` (an
+     * array for a list read, an object for a get read — `AdminResponseBody::shaped`); any other is the `not json` error.
+     *
+     * fschmtt's version detection (`GET /admin/serverinfo`) runs on the first resource access, so `$detectVersion` (the
+     * resource's `Keycloak::getVersion(...)`) runs first, outside the shaped scope: the version is then cached and `$fn`'s
+     * resource access sends nothing.
+     *
+     * ⚠️ `$detectVersion` is bound to the fschmtt client, which holds the credentials and the admin token — as a trace
+     * argument of the SDK exception it printed them (`AdminFacadeErrorLeakTest`); `$fn` for the same reason as `call()`.
+     *
+     * @template T
+     * @param AdminResponseBody::LIST|AdminResponseBody::OBJECT $shape
+     * @param callable(): mixed $detectVersion
+     * @param callable():T $fn
+     * @return T
+     */
+    public static function read(string $shape, #[\SensitiveParameter] callable $detectVersion, #[\SensitiveParameter] callable $fn): mixed
+    {
+        return self::call(static function () use ($shape, $detectVersion, $fn): mixed {
+            $detectVersion();
+
+            return AdminResponseBody::shaped($shape, $fn);
+        });
+    }
+
+    /**
      * admin 의 토큰 부여인가 — Bearer 없이 나가는 요청 하나뿐이다(fschmtt `Client::fetchTokens`). admin 요청은 전부 Bearer 를
      * 싣는다. 꼬리만 보면 `users()->get('x/protocol/openid-connect/token')` 이 admin 요청을 토큰 부여로 바꿨다. `AdminClient` 의
      * 미들웨어가 같은 규칙으로 고른다(공개하면 적대 경로 행렬이 인자를 합성하지 못해 한 줄을 두 곳에 둔다).
