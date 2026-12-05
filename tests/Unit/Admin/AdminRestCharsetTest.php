@@ -23,14 +23,15 @@ use Xzawed\Keycloak\KeycloakConfig;
  * `QueryExecutor` (Symfony `JsonDecode`, i.e. `json_decode`), so it is not a different reader and has no column here.
  *
  * The fake IdP is the `php -S` router of `AdminBearerGrammarTest` (`KeycloakClient::create()` builds its own Guzzle, so there
- * is no handler to inject); its `admin_hex` · `admin_type` answer every admin GET with exactly those bytes (`admin_type`
- * null: no Content-Type).
+ * is no handler to inject); its `admin_hex` · `admin_type` · `admin_status` answer every admin GET with exactly those bytes
+ * (`admin_type` null: no Content-Type) at that status.
  *
  * Batch v adds the media type and the empty body: the body is used only when the Content-Type is `application/json` by the
  * token-response judge (`TokenContentType::isJson` on the joined header value — a comma anywhere is not, the text before the
  * first `;` trimmed of SP · HTAB, ASCII case ignored; no header is not) and the body is not empty or whitespace only (RFC 8259
  * §2: `JSON-text = ws value ws`). Those cells hold `v-marker` in the bound member and compare with the same `not json`
- * control.
+ * control. A 204 holds no content (RFC 9110 §15.3.5), so a facade read answered 204 is that same error, with or without a
+ * Content-Type.
  */
 final class AdminRestCharsetTest extends TestCase
 {
@@ -238,6 +239,19 @@ final class AdminRestCharsetTest extends TestCase
         ];
     }
 
+    /**
+     * cell → Content-Type (null: no header) of a 204 — it cannot contain content (RFC 9110 §15.3.5), so no JSON text.
+     *
+     * @return array<string, ?string>
+     */
+    private static function noContentCells(): array
+    {
+        return [
+            '204 with Content-Type application/json' => self::JSON,
+            '204 with no Content-Type' => null,
+        ];
+    }
+
     /** @return array<string, array{string, string}> surface, cell — only names go in, a body would ride in the trace args */
     public static function usedRows(): array
     {
@@ -266,6 +280,12 @@ final class AdminRestCharsetTest extends TestCase
     public static function emptyRows(): array
     {
         return self::rows(array_keys(self::emptyCells()));
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function noContentRows(): array
+    {
+        return self::rows(array_keys(self::noContentCells()));
     }
 
     /**
@@ -323,17 +343,23 @@ final class AdminRestCharsetTest extends TestCase
         self::assertRefusedLikeNotJson($surface, self::JSON, self::emptyCells()[$cell]);
     }
 
+    #[DataProvider('noContentRows')]
+    public function testAdminRestCharset204IsTheNotJsonError(string $surface, string $cell): void
+    {
+        self::assertRefusedLikeNotJson($surface, self::noContentCells()[$cell], '', 204);
+    }
+
     /**
-     * The pinned comparison rule — on this surface, the `not json` control first, then the cell must give the same error
-     * (class, message, code), quoting no body.
+     * The pinned comparison rule — on this surface, the `not json` control first, then the cell, answered `$status`, must give
+     * the same error (class, message, code), quoting no body.
      */
-    private static function assertRefusedLikeNotJson(string $surface, ?string $type, string $body): void
+    private static function assertRefusedLikeNotJson(string $surface, ?string $type, string $body, int $status = 200): void
     {
         [, $notJson] = self::outcome($surface, self::JSON, 'not json');
         self::assertInstanceOf(KeycloakException::class, $notJson, "the control: a 2xx body `not json` fails on $surface");
         self::assertQuotesNoBody($notJson);
 
-        [$result, $error] = self::outcome($surface, $type, $body);
+        [$result, $error] = self::outcome($surface, $type, $body, $status);
 
         self::assertNotNull($error, 'used: ' . json_encode($result, JSON_INVALID_UTF8_SUBSTITUTE));
         self::assertSame(
@@ -345,16 +371,16 @@ final class AdminRestCharsetTest extends TestCase
     }
 
     /**
-     * One facade call on a new client against the fake whose admin GETs answer 200 with `$type` (null: no Content-Type) and
-     * `$body` — [the value it read, null] or [null, the SDK exception]. The admin GET must have gone out (else the error is
-     * not this body's).
+     * One facade call on a new client against the fake whose admin GETs answer `$status` with `$type` (null: no Content-Type)
+     * and `$body` — [the value it read, null] or [null, the SDK exception]. The admin GET must have gone out (else the error
+     * is not this body's).
      *
      * @return array{?array{int, ?string}, ?KeycloakException}
      */
-    private static function outcome(string $surface, ?string $type, string $body): array
+    private static function outcome(string $surface, ?string $type, string $body, int $status = 200): array
     {
         [$path, , , , $call] = self::surfaces()[$surface];
-        self::serve($type, $body);
+        self::serve($type, $body, $status);
         $admin = KeycloakClient::create(new KeycloakConfig('http://127.0.0.1:' . self::$port, 'r', 'c', 's', readTimeout: 10.0))->admin();
         $result = null;
         $error = null;
@@ -369,15 +395,16 @@ final class AdminRestCharsetTest extends TestCase
     }
 
     /**
-     * Token grants as `TOKEN`; every admin GET answers 200 with exactly this Content-Type (null: none) and body. The log is
-     * cleared.
+     * Token grants as `TOKEN`; every admin GET answers `$status` with exactly this Content-Type (null: none) and body. The log
+     * is cleared.
      */
-    private static function serve(?string $type, string $body): void
+    private static function serve(?string $type, string $body, int $status = 200): void
     {
         file_put_contents(self::$dir . '/state.json', json_encode([
             'body_hex' => bin2hex(self::TOKEN),
             'admin_hex' => bin2hex($body),
             'admin_type' => $type,
+            'admin_status' => $status,
         ], JSON_THROW_ON_ERROR));
         @unlink(self::$dir . '/requests.log');
     }
