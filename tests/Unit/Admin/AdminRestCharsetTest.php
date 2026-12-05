@@ -23,7 +23,14 @@ use Xzawed\Keycloak\KeycloakConfig;
  * `QueryExecutor` (Symfony `JsonDecode`, i.e. `json_decode`), so it is not a different reader and has no column here.
  *
  * The fake IdP is the `php -S` router of `AdminBearerGrammarTest` (`KeycloakClient::create()` builds its own Guzzle, so there
- * is no handler to inject); its `admin_hex` · `admin_type` answer every admin GET with exactly those bytes.
+ * is no handler to inject); its `admin_hex` · `admin_type` answer every admin GET with exactly those bytes (`admin_type`
+ * null: no Content-Type).
+ *
+ * Batch v adds the media type and the empty body: the body is used only when the Content-Type is `application/json` by the
+ * token-response judge (`TokenContentType::isJson` on the joined header value — a comma anywhere is not, the text before the
+ * first `;` trimmed of SP · HTAB, ASCII case ignored; no header is not) and the body is not empty or whitespace only (RFC 8259
+ * §2: `JSON-text = ws value ws`). Those cells hold `v-marker` in the bound member and compare with the same `not json`
+ * control.
  */
 final class AdminRestCharsetTest extends TestCase
 {
@@ -36,8 +43,10 @@ final class AdminRestCharsetTest extends TestCase
     private const BAD = "\xC3\x28";
     private const BOM = "\xEF\xBB\xBF";
     private const NUL = "\x00";
+    /** The marker the batch v bodies hold in the bound member — read back when used, quoted by no error. */
+    private const MARKER = 'v-marker';
     /** Fragments of the bodies served here — none may appear in a message of the cause chain. */
-    private const BODY_FRAGMENTS = ['"id"', 'username', '"name"', 'alice', '"zz"', 'not json', "\xC3", self::NUL, self::BOM];
+    private const BODY_FRAGMENTS = ['"id"', 'username', '"name"', 'alice', '"zz"', 'not json', "\xC3", self::NUL, self::BOM, self::MARKER];
 
     private static string $dir = '';
     private static int $port = 0;
@@ -186,6 +195,49 @@ final class AdminRestCharsetTest extends TestCase
         ];
     }
 
+    /**
+     * cell → Content-Type (null: no header) — perfect JSON under a media type that is not `application/json`.
+     *
+     * @return array<string, ?string>
+     */
+    private static function mediaRefusedCells(): array
+    {
+        return [
+            'text/plain' => 'text/plain',
+            'text/plain; charset=utf-8' => 'text/plain; charset=utf-8',
+            'no Content-Type header' => null,
+            'application/problem+json' => 'application/problem+json',
+            'application/jsonx' => 'application/jsonx',
+            'application/json, text/plain (one line)' => 'application/json, text/plain',
+        ];
+    }
+
+    /**
+     * cell → Content-Type the judge takes as `application/json` — the value (`v-marker`) is returned.
+     *
+     * @return array<string, string>
+     */
+    private static function mediaUsedCells(): array
+    {
+        return [
+            'APPLICATION/JSON' => 'APPLICATION/JSON',
+            'application/json ;charset=utf-8' => 'application/json ;charset=utf-8',
+        ];
+    }
+
+    /**
+     * cell → an `application/json` body that is no JSON text.
+     *
+     * @return array<string, string>
+     */
+    private static function emptyCells(): array
+    {
+        return [
+            'a 0-byte body (Content-Length: 0)' => '',
+            'a whitespace-only body' => " \t\r\n ",
+        ];
+    }
+
     /** @return array<string, array{string, string}> surface, cell — only names go in, a body would ride in the trace args */
     public static function usedRows(): array
     {
@@ -196,6 +248,24 @@ final class AdminRestCharsetTest extends TestCase
     public static function refusedRows(): array
     {
         return self::rows(array_keys(self::refusedCells()));
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function mediaRefusedRows(): array
+    {
+        return self::rows(array_keys(self::mediaRefusedCells()));
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function mediaUsedRows(): array
+    {
+        return self::rows(array_keys(self::mediaUsedCells()));
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function emptyRows(): array
+    {
+        return self::rows(array_keys(self::emptyCells()));
     }
 
     /**
@@ -228,12 +298,42 @@ final class AdminRestCharsetTest extends TestCase
     #[DataProvider('refusedRows')]
     public function testAdminRestCharsetBodyNotUtf8JsonIsTheNotJsonError(string $surface, string $cell): void
     {
+        [$type, $body] = self::refusedCells()[$cell];
+        self::assertRefusedLikeNotJson($surface, $type, $body($surface));
+    }
+
+    #[DataProvider('mediaRefusedRows')]
+    public function testAdminRestCharsetMediaTypeNotApplicationJsonIsTheNotJsonError(string $surface, string $cell): void
+    {
+        self::assertRefusedLikeNotJson($surface, self::mediaRefusedCells()[$cell], self::text($surface, self::MARKER));
+    }
+
+    #[DataProvider('mediaUsedRows')]
+    public function testAdminRestCharsetApplicationJsonMediaTypeIsUsed(string $surface, string $cell): void
+    {
+        [$result, $error] = self::outcome($surface, self::mediaUsedCells()[$cell], self::text($surface, self::MARKER));
+
+        self::assertNull($error, $error === null ? '' : $error::class . ': ' . $error->getMessage());
+        self::assertSame([1, self::MARKER], $result);
+    }
+
+    #[DataProvider('emptyRows')]
+    public function testAdminRestCharsetEmptyBodyIsTheNotJsonError(string $surface, string $cell): void
+    {
+        self::assertRefusedLikeNotJson($surface, self::JSON, self::emptyCells()[$cell]);
+    }
+
+    /**
+     * The pinned comparison rule — on this surface, the `not json` control first, then the cell must give the same error
+     * (class, message, code), quoting no body.
+     */
+    private static function assertRefusedLikeNotJson(string $surface, ?string $type, string $body): void
+    {
         [, $notJson] = self::outcome($surface, self::JSON, 'not json');
         self::assertInstanceOf(KeycloakException::class, $notJson, "the control: a 2xx body `not json` fails on $surface");
         self::assertQuotesNoBody($notJson);
 
-        [$type, $body] = self::refusedCells()[$cell];
-        [$result, $error] = self::outcome($surface, $type, $body($surface));
+        [$result, $error] = self::outcome($surface, $type, $body);
 
         self::assertNotNull($error, 'used: ' . json_encode($result, JSON_INVALID_UTF8_SUBSTITUTE));
         self::assertSame(
@@ -245,12 +345,13 @@ final class AdminRestCharsetTest extends TestCase
     }
 
     /**
-     * One facade call on a new client against the fake whose admin GETs answer 200 with `$type` and `$body` — [the value it
-     * read, null] or [null, the SDK exception]. The admin GET must have gone out (else the error is not this body's).
+     * One facade call on a new client against the fake whose admin GETs answer 200 with `$type` (null: no Content-Type) and
+     * `$body` — [the value it read, null] or [null, the SDK exception]. The admin GET must have gone out (else the error is
+     * not this body's).
      *
      * @return array{?array{int, ?string}, ?KeycloakException}
      */
-    private static function outcome(string $surface, string $type, string $body): array
+    private static function outcome(string $surface, ?string $type, string $body): array
     {
         [$path, , , , $call] = self::surfaces()[$surface];
         self::serve($type, $body);
@@ -267,8 +368,11 @@ final class AdminRestCharsetTest extends TestCase
         return [$result, $error];
     }
 
-    /** Token grants as `TOKEN`; every admin GET answers 200 with exactly this Content-Type and body. The log is cleared. */
-    private static function serve(string $type, string $body): void
+    /**
+     * Token grants as `TOKEN`; every admin GET answers 200 with exactly this Content-Type (null: none) and body. The log is
+     * cleared.
+     */
+    private static function serve(?string $type, string $body): void
     {
         file_put_contents(self::$dir . '/state.json', json_encode([
             'body_hex' => bin2hex(self::TOKEN),

@@ -58,7 +58,9 @@ use Psr\Http\Message\StreamInterface;
  * `BadResponseException` carrying it (after its body is held, as above), and `Admin\ErrorTranslation` turns that into a
  * `KeycloakAdminError` with the status, as it does a 4xx without a class of its own. It is decided when the request is
  * sent, so every request of the call — fschmtt's re-GET after an import or update too — is judged the same way.
- * ⚠️ A `raw()` call is not a facade call: it keeps fschmtt's reading of a 3xx. The count of running facade calls is
+ * The same facade call passes a 2xx to a GET on to fschmtt only when its media type is `application/json`
+ * (`refuseNotJsonMedia` — batch v).
+ * ⚠️ A `raw()` call is not a facade call: it keeps fschmtt's reading of a 3xx (and of any 2xx media type). The count of running facade calls is
  * process-wide state, so a `raw()` request sent while a facade call is running elsewhere in the process — possible only
  * where calls interleave, as coroutines can — is refused as well.
  *
@@ -153,7 +155,7 @@ final class AdminResponseBody
                 },
             )->then(static function (ResponseInterface $response) use ($request, $facade): ResponseInterface {
                 // 본문을 붙든 뒤에 본다 — 위의 두 갈래(끝까지 온 응답 · 상한에서 끊고 되살린 머리)가 같이 지난다.
-                return $facade ? self::refuseRedirect($request, $response) : $response;
+                return $facade ? self::refuseNotJsonMedia($request, self::refuseRedirect($request, $response)) : $response;
             });
         };
     }
@@ -167,6 +169,31 @@ final class AdminResponseBody
         $status = $response->getStatusCode();
         if ($status >= 300 && $status < 400) {
             throw new BadResponseException(sprintf('admin response HTTP %d is a redirect, which is not followed', $status), $request, $response);
+        }
+
+        return $response;
+    }
+
+    /**
+     * 파사드 호출의 GET 이 받은 2xx 는 미디어 타입이 `application/json` 일 때만 fschmtt 에 넘긴다(묶음 v — security.md 「Admin
+     * success body」). 판정은 토큰 응답과 하나다(`TokenContentType::isJson` — 모든 줄을 `", "` 로 이은 값, 쉼표가 어디든 있으면
+     * 아니다 · 헤더 없음도 아니다). 아니면 완전한 JSON 이어도 쓰지 않는다 — fschmtt 는 Content-Type 을 보지 않고 본문을 푼다
+     * (`QueryExecutor`), 그래서 `text/plain` · `application/problem+json` · 헤더 없는 2xx 가 표현으로 읽혔다(main f43ec4f5 실측).
+     *
+     * 던지는 것은 감사한 라이브러리 밖의 예외라 `Admin\ErrorTranslation` 의 마지막 그물이 받는다 — 2xx 본문 `not json` 이 fschmtt 의
+     * 역직렬화 실패로 가는 바로 그 그물이라 형 · 메시지 · 코드가 같다(`KeycloakAdminError` "admin request failed unexpectedly",
+     * 0). 원인 사본은 이 메시지를 옮기지 않는다(`SanitizedCause`) — 받은 값도 본문도 싣지 않는다. 빈 본문 · 공백만인 본문은
+     * fschmtt 가 풀다 같은 그물로 간다.
+     *
+     * 파사드 호출이 보내는 GET 전부다 — 조회와, import · update 뒤 fschmtt 의 다시 읽기(그 본문도 fschmtt 가 풀어 import 가
+     * 돌려준다)와 버전 탐지(`/admin/serverinfo`)도. 쓰기 자신의 2xx(POST · PUT · DELETE)는 보지 않는다. `raw()` 는 파사드 호출이
+     * 아니라 그대로다(3xx 와 같은 경계 — 클래스 docblock).
+     */
+    private static function refuseNotJsonMedia(RequestInterface $request, ResponseInterface $response): ResponseInterface
+    {
+        $status = $response->getStatusCode();
+        if ($request->getMethod() === 'GET' && $status >= 200 && $status < 300 && !TokenContentType::isJson($response->getHeaderLine('Content-Type'))) {
+            throw new \UnexpectedValueException('admin response Content-Type is not application/json');
         }
 
         return $response;
