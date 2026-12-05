@@ -27,10 +27,17 @@ final class TokenContentType
     /**
      * Whether the media type — the text before the first `;`, SP · HTAB trimmed — is `application/json`, ASCII case ignored.
      * No header (`''`) is not. `strtolower` is ASCII-only since PHP 8.2.
+     *
+     * ⚠️ A value holding a comma anywhere is not — inside a quoted-string too (no scanner; registry
+     * `content-type-duplicate-divergent`). Every caller passes `getHeaderLine('Content-Type')`: the field value as RFC 9110
+     * §5.3 combines it, every line in order joined with `", "` (Guzzle's curl and stream handlers keep each line —
+     * `RepeatedMemberNameTest::testDuplicateContentTypeBothHandlersJoinTheLines`). Only the text before the first `;` was
+     * judged, so lines `application/json; charset=utf-8` + `text/plain` and one line `application/json; x="a,b"` were used
+     * (measured on main f8b514c6).
      */
     public static function isJson(string $contentType): bool
     {
-        return strtolower(trim(explode(';', $contentType, 2)[0], " \t")) === 'application/json';
+        return !str_contains($contentType, ',') && strtolower(trim(explode(';', $contentType, 2)[0], " \t")) === 'application/json';
     }
 
     /**

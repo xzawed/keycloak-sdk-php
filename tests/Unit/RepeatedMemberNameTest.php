@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Xzawed\Keycloak\Tests\Unit;
 
 use GuzzleHttp\Client;
+use GuzzleHttp\Handler\CurlHandler;
 use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\Handler\StreamHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\HttpFactory;
 use GuzzleHttp\Psr7\Response;
@@ -445,10 +447,45 @@ final class RepeatedMemberNameTest extends TestCase
     }
 
     #[DataProvider('utf16Rows')]
-    public function testUtf16FailsAsTheReferenceBodyDoes(string $surface, string $cell): void
+    public function testNulByteUtf16FailsAsTheReferenceBodyDoes(string $surface, string $cell): void
     {
         [$status, $body, $reference] = self::utf16Cells($surface)[$cell];
         self::assertSame(\strlen($body) / 2, substr_count($body, \chr(0)), 'a 0x00 beside every letter');
+        self::assertFailsAsTheReference($surface, $status, $body, $reference);
+    }
+
+    /**
+     * N — a 0x00 byte in a UTF-8 body (the UTF-16 cells above are the other two). A pin: main already failed each as the
+     * reference does — at 200 `application/json` the lane's not-JSON refusal, at 400 the not-UTF-8 error body's verdict
+     * (status as before, no code).
+     *
+     * @return array<string, array{int, string, string}> cell → [status, the body, the reference body]
+     */
+    private static function nulByteCells(string $surface): array
+    {
+        $nul = \chr(0);
+        $base = self::base($surface);
+        $notUtf8Error = '{"error":"invalid_grant","error_description":"' . self::BAD . '"}';
+
+        return [
+            'after the value at 200' => [200, '{' . $base . '}' . $nul, 'not json'],
+            'inside a string at 200' => [200, '{' . $base . ',"x":"a' . $nul . 'b"}', 'not json'],
+            'after the value at 400' => [400, '{"error":"invalid_grant"}' . $nul, $notUtf8Error],
+            'inside a string at 400' => [400, '{"error":"invalid_grant","x":"a' . $nul . 'b"}', $notUtf8Error],
+        ];
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function nulByteRows(): array
+    {
+        return self::bySurface(self::nulByteCells(...));
+    }
+
+    #[DataProvider('nulByteRows')]
+    public function testNulByteFailsAsTheReferenceBodyDoes(string $surface, string $cell): void
+    {
+        [$status, $body, $reference] = self::nulByteCells($surface)[$cell];
+        self::assertSame(1, substr_count($body, \chr(0)));
         self::assertFailsAsTheReference($surface, $status, $body, $reference);
     }
 
@@ -502,6 +539,175 @@ final class RepeatedMemberNameTest extends TestCase
         self::assertNull(JsonMembers::decode(self::bom() . '{"error":"invalid_grant"}'));
         self::assertFalse(JsonMembers::namesAMemberTwice(self::bom() . '{"a":1,"a":2}'));
         self::assertSame(['error' => 'invalid_grant', 'x' => self::bom()], JsonMembers::decode('{"error":"invalid_grant","x":"' . self::bom() . '"}'));
+    }
+
+    // --- C1: the Content-Type field given more than once -------------------------------------------------------------------
+
+    /**
+     * cell → the Content-Type field line(s) of the 200, in order. The predicate sees the field value as RFC 9110 §5.3 combines
+     * it — every line, in order, joined with `", "` (`getHeaderLine` at all four sites; Guzzle's curl and stream handlers keep
+     * each line, `testDuplicateContentTypeBothHandlersJoinTheLines`) — and refuses a value holding a comma anywhere, a quoted
+     * one too. Measured on main f8b514c6: D1–D4 and D6 were already refused (the join leaves `application/json, …` before the
+     * first `;`), D7–D9 were used (the comma sat after the `;`).
+     *
+     * @return array<string, list<string>>
+     */
+    private static function duplicateContentTypeCells(): array
+    {
+        return [
+            'D1 json + json' => ['application/json', 'application/json'],
+            'D2 json + text/plain' => ['application/json', 'text/plain'],
+            'D3 text/plain + json' => ['text/plain', 'application/json'],
+            'D4 json + json with a charset' => ['application/json', 'application/json; charset=utf-8'],
+            'D6 one line: json, text/plain' => ['application/json, text/plain'],
+            'D7 json with a charset + text/plain' => ['application/json; charset=utf-8', 'text/plain'],
+            'D8 one line: json with a charset, text/plain' => ['application/json; charset=utf-8, text/plain'],
+            'D9 one line: a comma inside a quoted parameter' => ['application/json; x="a,b"'],
+        ];
+    }
+
+    /** @return array<string, list<string>> controls — one line the predicate takes (main too) */
+    private static function duplicateContentTypeControls(): array
+    {
+        return [
+            'application/json' => ['application/json'],
+            'with a charset' => ['application/json; charset=utf-8'],
+            'Application/JSON' => ['Application/JSON'],
+            'padded with spaces' => [' application/json '],
+        ];
+    }
+
+    /** @return list<string> every surface, and the code exchange that checks a nonce */
+    private static function duplicateContentTypeSurfaces(): array
+    {
+        return [...array_keys(self::SURFACES), self::WITH_NONCE];
+    }
+
+    /** The response kind a surface's message names. */
+    private static function kind(string $surface): string
+    {
+        return self::SURFACES[$surface] ?? 'token';
+    }
+
+    /**
+     * @param array<string, list<string>> $cells
+     * @return array<string, array{string, string}>
+     */
+    private static function byDuplicateContentTypeSurface(array $cells): array
+    {
+        $rows = [];
+        foreach (self::duplicateContentTypeSurfaces() as $surface) {
+            foreach (array_keys($cells) as $cell) {
+                $rows["$surface · $cell"] = [$surface, $cell];
+            }
+        }
+
+        return $rows;
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function duplicateContentTypeRows(): array
+    {
+        return self::byDuplicateContentTypeSurface(self::duplicateContentTypeCells());
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function duplicateContentTypeControlRows(): array
+    {
+        return self::byDuplicateContentTypeSurface(self::duplicateContentTypeControls());
+    }
+
+    /** @return array<string, array{string, int}> */
+    public static function duplicateContentTypeErrorRows(): array
+    {
+        $rows = [];
+        foreach (self::duplicateContentTypeSurfaces() as $surface) {
+            foreach ([400, 200] as $status) {
+                $rows["$surface · $status"] = [$surface, $status];
+            }
+        }
+
+        return $rows;
+    }
+
+    /** @return array<string, array{string}> */
+    public static function duplicateContentTypeCellRows(): array
+    {
+        $rows = [];
+        foreach (array_keys(self::duplicateContentTypeCells()) as $cell) {
+            $rows[$cell] = [$cell];
+        }
+
+        return $rows;
+    }
+
+    /** Every cell is refused like any 200 that is not `application/json`: no token, no code, no admin request. */
+    #[DataProvider('duplicateContentTypeRows')]
+    public function testDuplicateContentTypeAt200IsRefused(string $surface, string $cell): void
+    {
+        $lines = self::duplicateContentTypeCells()[$cell];
+        [, $error, $sent] = self::attempt($surface, 200, $lines, '{' . self::base($surface) . '}');
+        self::assertRefused($error, $sent, self::kind($surface) . ' response Content-Type is not application/json');
+    }
+
+    /** Controls (main too) — one line is used. The nonce exchange passes the label and stops at the missing id_token. */
+    #[DataProvider('duplicateContentTypeControlRows')]
+    public function testDuplicateContentTypeControlsAreUsed(string $surface, string $cell): void
+    {
+        $lines = self::duplicateContentTypeControls()[$cell];
+        [$result, $error, $sent] = self::attempt($surface, 200, $lines, '{' . self::base($surface) . '}');
+        if ($surface === self::WITH_NONCE) {
+            self::assertInstanceOf(KeycloakAuthError::class, $error, $error === null ? 'no exception' : $error::class . ': ' . $error->getMessage());
+            self::assertStringContainsString('id_token', $error->getMessage());
+            self::assertStringEndsNotWith('Content-Type is not application/json', $error->getMessage());
+
+            return;
+        }
+        self::assertNull($error, $error === null ? '' : $error::class . ': ' . $error->getMessage());
+        if ($surface === 'admin') {
+            self::assertSame(0, $result);
+            self::assertContains('/admin/realms/r/users', $sent, 'the admin request went out');
+        } else {
+            self::assertSame($surface === 'introspect' ? true : self::JWT, $result);
+        }
+    }
+
+    /** A usable body's OAuth `error` counts at any Content-Type — lines `text/plain` + `application/json` (main too). */
+    #[DataProvider('duplicateContentTypeErrorRows')]
+    public function testDuplicateContentTypeOAuthErrorStillCounts(string $surface, int $status): void
+    {
+        [, $error, $sent] = self::attempt($surface, $status, ['text/plain', 'application/json'], '{"error":"invalid_grant"}');
+        self::assertInstanceOf(KeycloakAuthError::class, $error, $error === null ? 'no exception' : $error::class . ': ' . $error->getMessage());
+        self::assertSame('invalid_grant', $error->oauthError, $error->getMessage());
+        self::assertSame([], $sent);
+    }
+
+    /** What the four sites read — Guzzle keeps each field line (curl and stream handlers) and `getHeaderLine` joins them. */
+    #[DataProvider('duplicateContentTypeCellRows')]
+    public function testDuplicateContentTypeBothHandlersJoinTheLines(string $cell): void
+    {
+        $lines = self::duplicateContentTypeCells()[$cell];
+        self::serve(200, $lines, '{}');
+        $handlers = ['stream' => new StreamHandler()];
+        if (\extension_loaded('curl')) {
+            $handlers['curl'] = new CurlHandler();
+        }
+        foreach ($handlers as $name => $handler) {
+            $guzzle = new Client(['handler' => HandlerStack::create($handler)]);
+            $response = $guzzle->post('http://127.0.0.1:' . self::$port . '/realms/r/protocol/openid-connect/token');
+            self::assertSame($lines, $response->getHeader('Content-Type'), $name);
+            self::assertSame(implode(', ', $lines), $response->getHeaderLine('Content-Type'), $name);
+        }
+    }
+
+    public function testDuplicateContentTypePredicateRefusesAnyComma(): void
+    {
+        self::assertFalse(TokenContentType::isJson('application/json, application/json'));
+        self::assertFalse(TokenContentType::isJson('application/json; charset=utf-8, text/plain'));
+        self::assertFalse(TokenContentType::isJson('application/json; x="a,b"'));
+        self::assertFalse(TokenContentType::isJson('application/json,'));
+        self::assertFalse(TokenContentType::isJson(',application/json'));
+        self::assertTrue(TokenContentType::isJson('application/json; charset=utf-8'));
     }
 
     // --- E1: an id_token over the validator's cap is refused before anything decodes it -----------------------------------
@@ -689,9 +895,10 @@ final class RepeatedMemberNameTest extends TestCase
      * frame is in the trace of every error the call raises, and the renderings would find the planted name in its args —
      * the harness's leak, not the SDK's (measured on the RED run).
      *
+     * @param string|list<string>|null $type one Content-Type field line, several in order, or none
      * @return array{mixed, ?\Throwable, list<string>}
      */
-    private static function attempt(string $surface, int $status, ?string $type, #[\SensitiveParameter] string $body): array
+    private static function attempt(string $surface, int $status, string|array|null $type, #[\SensitiveParameter] string $body): array
     {
         $result = null;
         $error = null;
@@ -746,8 +953,13 @@ final class RepeatedMemberNameTest extends TestCase
         self::assertNotRendered($error, 'zq9value');
     }
 
-    /** The token endpoint answers with exactly this status, Content-Type (null: none) and body; the request log is cleared. */
-    private static function serve(int $status, ?string $type, string $body): void
+    /**
+     * The token endpoint answers with exactly this status, Content-Type (null: none · a list: one field line each) and body;
+     * the request log is cleared.
+     *
+     * @param string|list<string>|null $type
+     */
+    private static function serve(int $status, string|array|null $type, string $body): void
     {
         file_put_contents(self::$dir . '/state.json', json_encode(['body_hex' => bin2hex($body), 'status' => $status, 'type' => $type], JSON_THROW_ON_ERROR));
         @unlink(self::$dir . '/requests.log');

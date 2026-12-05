@@ -43,6 +43,13 @@ if (str_ends_with($path, '/protocol/openid-connect/token')) {
         // `"type": null` — no Content-Type at all (`php -S` adds `default_mimetype` unless it is empty).
         ini_set('default_mimetype', '');
         header_remove('Content-Type');
+    } elseif (is_array($state['type'] ?? null)) {
+        // A list — one Content-Type field line each, in order (`RepeatedMemberNameTest` duplicate_content_type cells). With no
+        // `default_charset` PHP sends each line as given (it appends `;charset=UTF-8` to a `text/*` one otherwise).
+        ini_set('default_charset', '');
+        foreach ($state['type'] as $line) {
+            header('Content-Type: ' . (is_string($line) ? $line : ''), false);
+        }
     } else {
         header('Content-Type: ' . (is_string($state['type'] ?? null) ? $state['type'] : 'application/json'));
     }
