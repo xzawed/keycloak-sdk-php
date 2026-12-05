@@ -1,0 +1,11 @@
+# Packagist installs this package from the GitHub zipball of the mirror repository, whose root is this directory, and
+# GitHub builds that zipball with `git archive` — which leaves out every path marked `export-ignore` below. Only the
+# package itself ships: LICENSE, README.md, composer.json and src/. php-ci's `dist-archive` job fails on anything else.
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/.php-cs-fixer.dist.php export-ignore
+/composer.lock export-ignore
+/examples export-ignore
+/phpstan.neon export-ignore
+/phpunit.xml export-ignore
+/tests export-ignore
