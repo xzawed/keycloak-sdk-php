@@ -9,6 +9,7 @@ use Fschmtt\Keycloak\Representation\Role;
 use Fschmtt\Keycloak\Collection\RoleCollection;
 use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\EncodableBody;
+use Xzawed\Keycloak\Internal\PathSegment;
 
 final class RolesResource
 {
@@ -37,9 +38,12 @@ final class RolesResource
         ErrorTranslation::call(fn () => $this->kc->roles()->create($this->realm, $role));
     }
 
+    /** ⚠️ The name goes into the path as one encoded segment; `.` and `..` are refused before any request ({@see PathSegment}). Same for update and delete. */
     public function get(string $roleName): Role
     {
-        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Role => $this->kc->roles()->get($this->realm, $roleName));
+        $name = PathSegment::of($roleName);
+
+        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Role => $this->kc->roles()->get($this->realm, $name));
     }
 
     public function all(): RoleCollection
@@ -49,7 +53,8 @@ final class RolesResource
 
     public function delete(string $roleName): void
     {
-        ErrorTranslation::call(fn () => $this->kc->roles()->delete($this->realm, $roleName));
+        $name = PathSegment::of($roleName);
+        ErrorTranslation::call(fn () => $this->kc->roles()->delete($this->realm, $name));
     }
 
     /**
@@ -62,9 +67,10 @@ final class RolesResource
      */
     public function update(string $name, #[\SensitiveParameter] Role $role): void
     {
+        $current = PathSegment::of($name);
         EncodableBody::check($role);
         ErrorTranslation::call(
-            fn () => $this->kc->resource(RenamableRoles::class)->updateByName($this->realm, $name, $role),
+            fn () => $this->kc->resource(RenamableRoles::class)->updateByName($this->realm, $current, $role),
         );
     }
 }

@@ -10,6 +10,7 @@ use Fschmtt\Keycloak\Keycloak;
 use Fschmtt\Keycloak\Representation\Realm;
 use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\EncodableBody;
+use Xzawed\Keycloak\Internal\PathSegment;
 
 final class RealmsResource
 {
@@ -31,9 +32,12 @@ final class RealmsResource
         return [];
     }
 
+    /** ⚠️ The realm name goes into the path as one encoded segment; `.` and `..` are refused before any request ({@see PathSegment}). Same for update and delete. */
     public function get(string $realm): Realm
     {
-        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Realm => $this->kc->realms()->get($realm));
+        $name = PathSegment::of($realm);
+
+        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Realm => $this->kc->realms()->get($name));
     }
 
     /** Isomorphic with ClientsResource::all() — named all, returns *Collection, optional Criteria (it goes into the query, so it is hidden too). */
@@ -56,17 +60,19 @@ final class RealmsResource
 
     public function delete(string $realm): void
     {
-        ErrorTranslation::call(fn () => $this->kc->realms()->delete($realm));
+        $name = PathSegment::of($realm);
+        ErrorTranslation::call(fn () => $this->kc->realms()->delete($name));
     }
 
     /**
-     * void — fschmtt Realms::update re-GETs the Realm and returns it, but
-     * the facade discards it (the same decision as ClientsResource::update). import is
+     * void — the one PUT, without fschmtt Realms::update's re-GET (by the realm name in the body — see
+     * {@see RefetchlessUpdates}; the same decision as ClientsResource::update). import is
      * POST + re-fetch (create) and this one is a PUT, so it is named update.
      */
     public function update(string $realm, #[\SensitiveParameter] Realm $updated): void
     {
+        $name = PathSegment::of($realm);
         EncodableBody::check($updated);
-        ErrorTranslation::call(fn () => $this->kc->realms()->update($realm, $updated));
+        ErrorTranslation::call(fn () => $this->kc->resource(RefetchlessUpdates::class)->realm($name, $updated));
     }
 }

@@ -255,12 +255,13 @@ final class AdminRedirectStatusTest extends TestCase
             'clients.import' => ['POST', $clients, static fn (AdminClient $a) => $a->clients()->import(new Client(id: 'c1', clientId: 'c')), self::CLIENT, $clientBack, self::CLIENT],
             'clients.get' => ['GET', "$clients/c1", static fn (AdminClient $a) => $a->clients()->get('c1'), self::CLIENT, [], self::CLIENT],
             'clients.all' => ['GET', $clients, static fn (AdminClient $a) => $a->clients()->all(), '[' . self::CLIENT . ']', [], '[' . self::CLIENT . ']'],
-            'clients.update' => ['PUT', "$clients/c1", static fn (AdminClient $a) => $a->clients()->update('c1', new Client(id: 'c1', clientId: 'c')), self::CLIENT, $clientBack, null],
+            // update sends only its PUT — no re-GET (`RefetchlessUpdates`), so its 3xx cells are the PUT's own.
+            'clients.update' => ['PUT', "$clients/c1", static fn (AdminClient $a) => $a->clients()->update('c1', new Client(id: 'c1', clientId: 'c')), self::CLIENT, [], null],
             'clients.delete' => ['DELETE', "$clients/c1", static fn (AdminClient $a) => $a->clients()->delete('c1'), self::CLIENT, [], null],
             'realms.import' => ['POST', '/admin/realms', static fn (AdminClient $a) => $a->realms()->import(new Realm(realm: 'x')), self::REALM, $realmBack, self::REALM],
             'realms.get' => ['GET', '/admin/realms/x', static fn (AdminClient $a) => $a->realms()->get('x'), self::REALM, [], self::REALM],
             'realms.all' => ['GET', '/admin/realms', static fn (AdminClient $a) => $a->realms()->all(), '[' . self::REALM . ']', [], '[' . self::REALM . ']'],
-            'realms.update' => ['PUT', '/admin/realms/x', static fn (AdminClient $a) => $a->realms()->update('x', new Realm(realm: 'x')), self::REALM, $realmBack, null],
+            'realms.update' => ['PUT', '/admin/realms/x', static fn (AdminClient $a) => $a->realms()->update('x', new Realm(realm: 'x')), self::REALM, [], null],
             'realms.delete' => ['DELETE', '/admin/realms/x', static fn (AdminClient $a) => $a->realms()->delete('x'), self::REALM, [], null],
             'roles.create' => ['POST', $roles, static fn (AdminClient $a) => $a->roles()->create(new Role(name: 'n')), self::ROLE, [], null],
             'roles.get' => ['GET', "$roles/n", static fn (AdminClient $a) => $a->roles()->get('n'), self::ROLE, [], self::ROLE],
@@ -404,7 +405,7 @@ final class AdminRedirectStatusTest extends TestCase
     }
 
     /**
-     * A write fschmtt follows with a re-GET (clients and realms import and update) — the 3xx is on that GET. It is a response
+     * A write fschmtt follows with a re-GET (clients and realms import) — the 3xx is on that GET. It is a response
      * of the same call, so the call fails the same way.
      */
     #[DataProvider('reGetRows')]

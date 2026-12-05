@@ -10,6 +10,7 @@ use Fschmtt\Keycloak\Representation\Client;
 use Fschmtt\Keycloak\Collection\ClientCollection;
 use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\EncodableBody;
+use Xzawed\Keycloak\Internal\PathSegment;
 
 final class ClientsResource
 {
@@ -43,9 +44,12 @@ final class ClientsResource
         return ErrorTranslation::call(fn (): Client => $this->kc->clients()->import($this->realm, $client));
     }
 
+    /** ⚠️ The uuid goes into the path as one encoded segment; `.` and `..` are refused before any request ({@see PathSegment}). Same for update and delete. */
     public function get(string $clientUuid): Client
     {
-        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Client => $this->kc->clients()->get($this->realm, $clientUuid));
+        $id = PathSegment::of($clientUuid);
+
+        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Client => $this->kc->clients()->get($this->realm, $id));
     }
 
     /** ⚠️ The search criteria go into the query — just as the cause copy strips the URL's query, they are hidden from a failure error's trace arguments too. */
@@ -56,18 +60,20 @@ final class ClientsResource
 
     public function delete(string $clientUuid): void
     {
-        ErrorTranslation::call(fn () => $this->kc->clients()->delete($this->realm, $clientUuid));
+        $id = PathSegment::of($clientUuid);
+        ErrorTranslation::call(fn () => $this->kc->clients()->delete($this->realm, $id));
     }
 
     /**
-     * void — fschmtt Clients::update re-GETs the Client and returns it, but
-     * the facade discards it. The sister languages' update is void/None/nil/Task/error in every case
+     * void — the one PUT, without fschmtt Clients::update's re-GET (by the id in the body — see
+     * {@see RefetchlessUpdates}). The sister languages' update is void/None/nil/Task/error in every case
      * (§4 isomorphism). import is POST + re-fetch (create), so it keeps its name; this one is a
      * PUT, so it is update, as in fschmtt.
      */
     public function update(string $clientUuid, #[\SensitiveParameter] Client $client): void
     {
+        $id = PathSegment::of($clientUuid);
         EncodableBody::check($client);
-        ErrorTranslation::call(fn () => $this->kc->clients()->update($this->realm, $clientUuid, $client));
+        ErrorTranslation::call(fn () => $this->kc->resource(RefetchlessUpdates::class)->client($this->realm, $id, $client));
     }
 }

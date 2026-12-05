@@ -85,6 +85,10 @@ final class HostilePathMatrixTest extends TestCase
             . 'REQUIRED 인 boolean active 가 없어 계약상 거부된다(IntrospectionResultTest::testAResponseWithoutABooleanActiveIsRefused).',
         'Admin\\RenamableRoles::updateByName' => 'RolesResource::update 안에서 만들어 곧바로 버린다 — 소비자가 쥘 수 없어 걷기가 안 닿는다'
             . '(FacadeDumpTest::EXEMPT 와 같은 이유). 그 경로는 행 Admin\\RolesResource::update 가 TOKEN_GRANT 로 잰다.',
+        'Admin\\RefetchlessUpdates::client' => 'ClientsResource::update 안에서 만들어 곧바로 버린다 — Admin\\RenamableRoles::updateByName 과 '
+            . '같은 이유. 그 경로는 행 Admin\\ClientsResource::update 가 잰다.',
+        'Admin\\RefetchlessUpdates::realm' => 'RealmsResource::update 안에서 만들어 곧바로 버린다 — Admin\\RenamableRoles::updateByName 과 '
+            . '같은 이유. 그 경로는 행 Admin\\RealmsResource::update 가 잰다.',
         'Internal\\PkceKeycloakProvider::getResponse' => 'league 가 토큰 요청을 보내는 자리(상한 싱크를 단다) — AuthClient 의 private 프로퍼티로만 '
             . '쥐는 프로바이더라 소비자가 부를 수 없다(INHERITED_EXEMPT 와 같은 이유). 그 교환은 AuthClient 의 TOKEN_GRANT·CODE_EXCHANGE 행이 '
             . '잰다. 합성기는 PSR-7 요청을 만들지 못한다.',
@@ -128,6 +132,11 @@ final class HostilePathMatrixTest extends TestCase
             [\Fschmtt\Keycloak\Resource\Resource::class],
             'RolesResource::update 안에서 fschmtt Keycloak::resource() 로 만들어 곧바로 버린다(@internal) — 물려받는 것은 fschmtt 내부 '
                 . '실행기를 받는 생성자뿐이고, 그 교환은 행 Admin\\RolesResource::update 가 TOKEN_GRANT 로 잰다.',
+        ],
+        'Admin\\RefetchlessUpdates' => [
+            [\Fschmtt\Keycloak\Resource\Resource::class],
+            'ClientsResource::update · RealmsResource::update 안에서 fschmtt Keycloak::resource() 로 만들어 곧바로 버린다(@internal) — '
+                . 'Admin\\RenamableRoles 와 같은 이유. 그 교환은 행 Admin\\ClientsResource::update · Admin\\RealmsResource::update 가 잰다.',
         ],
     ];
 

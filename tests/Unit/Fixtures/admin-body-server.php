@@ -21,7 +21,8 @@ declare(strict_types=1);
  * `CONNECT` 는 프록시처럼 받는다 — 터널 너머 요청을 같은 연결에서 이 서버가 받는다(경로 "CONNECT" 의 {"close": true} 면 받지 않고 닫는다).
  * 요청마다 응답이 끝나거나 클라이언트가 닫은 뒤 `<디렉터리>/sent.log` 에 한 줄을 남긴다 — `{"method", "path", "nonce",
  * "written": 써 보낸 본문 바이트, "got": 받은 요청 본문 바이트, "declared": 요청의 Content-Length, "continued": 100 Continue 를
- * 보냈는가, "conn": 연결 번호(1 부터), "tunneled": CONNECT 터널 너머로 왔는가}`.
+ * 보냈는가, "conn": 연결 번호(1 부터), "tunneled": CONNECT 터널 너머로 왔는가, "target": 요청 줄의 대상 그대로 — 풀지도 정규화하지도
+ * 않는다(`AdminPathSegmentTest`)}`.
  */
 
 $port = (int) ($argv[1] ?? 0);
@@ -63,7 +64,7 @@ $gzip = static function (string $head, int $pad) use ($spaces): string {
  * 요청 머리와 본문을 읽는다 — 머리는 빈 줄까지, 본문은 Content-Length 만큼. 클라이언트가 닫았으면 null.
  *
  * @param resource $conn
- * @return array{0: string, 1: string, 2: int, 3: int, 4: bool}|null [메서드, 경로, 받은 본문 바이트, Content-Length, 100 Continue]
+ * @return array{0: string, 1: string, 2: int, 3: int, 4: bool, 5: string}|null [메서드, 경로, 받은 본문 바이트, Content-Length, 100 Continue, 요청 줄의 원래 대상]
  */
 function arb_read_request($conn): ?array
 {
@@ -98,7 +99,7 @@ function arb_read_request($conn): ?array
     }
     $path = parse_url($target, PHP_URL_PATH);
 
-    return [$method, is_string($path) ? $path : '/', $got, $declared, $continued];
+    return [$method, is_string($path) ? $path : '/', $got, $declared, $continued, $target];
 }
 
 /**
@@ -182,7 +183,7 @@ for (;;) {
         fclose($conn);
         continue;
     }
-    [$method, $path, $got, $declared, $continued] = $request;
+    [$method, $path, $got, $declared, $continued, $target] = $request;
     $state = json_decode((string) @file_get_contents($dir . '/state.json'), true);
     $state = is_array($state) ? $state : [];
     $routes = is_array($state['routes'] ?? null) ? $state['routes'] : [];
@@ -201,7 +202,7 @@ for (;;) {
             file_put_contents($dir . '/sent.log', json_encode($record) . "\n", FILE_APPEND | LOCK_EX);
             continue;
         }
-        [$method, $path, $got, $declared, $continued] = $request;
+        [$method, $path, $got, $declared, $continued, $target] = $request;
         $tunneled = true;
     }
     $spec = $routes["$method $path"] ?? null;
@@ -277,6 +278,6 @@ for (;;) {
         @fclose($conn);
     }
     $record = ['method' => $method, 'path' => $path, 'nonce' => is_string($state['nonce'] ?? null) ? $state['nonce'] : '',
-        'written' => $written, 'got' => $got, 'declared' => $declared, 'continued' => $continued, 'conn' => $id, 'tunneled' => $tunneled];
+        'written' => $written, 'got' => $got, 'declared' => $declared, 'continued' => $continued, 'conn' => $id, 'tunneled' => $tunneled, 'target' => $target];
     file_put_contents($dir . '/sent.log', json_encode($record) . "\n", FILE_APPEND | LOCK_EX);
 }

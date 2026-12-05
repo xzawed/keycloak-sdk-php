@@ -9,6 +9,7 @@ use Fschmtt\Keycloak\Representation\Group;
 use Fschmtt\Keycloak\Collection\GroupCollection;
 use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\EncodableBody;
+use Xzawed\Keycloak\Internal\PathSegment;
 
 final class GroupsResource
 {
@@ -37,9 +38,12 @@ final class GroupsResource
         ErrorTranslation::call(fn () => $this->kc->groups()->create($this->realm, $group));
     }
 
+    /** ⚠️ The id goes into the path as one encoded segment; `.` and `..` are refused before any request ({@see PathSegment}). Same for update and delete. */
     public function get(string $groupId): Group
     {
-        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Group => $this->kc->groups()->get($this->realm, $groupId));
+        $id = PathSegment::of($groupId);
+
+        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Group => $this->kc->groups()->get($this->realm, $id));
     }
 
     public function all(): GroupCollection
@@ -49,13 +53,15 @@ final class GroupsResource
 
     public function delete(string $groupId): void
     {
-        ErrorTranslation::call(fn () => $this->kc->groups()->delete($this->realm, $groupId));
+        $id = PathSegment::of($groupId);
+        ErrorTranslation::call(fn () => $this->kc->groups()->delete($this->realm, $id));
     }
 
     /** void — fschmtt Groups::update is void too. Isomorphic with the sister languages. */
     public function update(string $groupId, #[\SensitiveParameter] Group $group): void
     {
+        $id = PathSegment::of($groupId);
         EncodableBody::check($group);
-        ErrorTranslation::call(fn () => $this->kc->groups()->update($this->realm, $groupId, $group));
+        ErrorTranslation::call(fn () => $this->kc->groups()->update($this->realm, $id, $group));
     }
 }

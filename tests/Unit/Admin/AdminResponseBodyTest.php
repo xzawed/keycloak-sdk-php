@@ -253,10 +253,10 @@ final class AdminResponseBodyTest extends TestCase
             'users.update' => ['PUT', self::BASE . '/users/u1', static fn (AdminClient $a) => $a->users()->update('u1', new User(username: 'u')), []],
             'users.delete' => ['DELETE', self::BASE . '/users/u1', static fn (AdminClient $a) => $a->users()->delete('u1'), []],
             'clients.import' => ['POST', self::BASE . '/clients', static fn (AdminClient $a) => $a->clients()->import(new Client(id: 'c1', clientId: 'c')), $clientBack],
-            'clients.update' => ['PUT', self::BASE . '/clients/c1', static fn (AdminClient $a) => $a->clients()->update('c1', new Client(id: 'c1', clientId: 'c')), $clientBack],
+            'clients.update' => ['PUT', self::BASE . '/clients/c1', static fn (AdminClient $a) => $a->clients()->update('c1', new Client(id: 'c1', clientId: 'c')), []],   // PUT 뿐 — 되읽지 않는다(`RefetchlessUpdates`)
             'clients.delete' => ['DELETE', self::BASE . '/clients/c1', static fn (AdminClient $a) => $a->clients()->delete('c1'), []],
             'realms.import' => ['POST', '/admin/realms', static fn (AdminClient $a) => $a->realms()->import(new Realm(realm: 'x')), $realmBack],
-            'realms.update' => ['PUT', '/admin/realms/x', static fn (AdminClient $a) => $a->realms()->update('x', new Realm(realm: 'x')), $realmBack],
+            'realms.update' => ['PUT', '/admin/realms/x', static fn (AdminClient $a) => $a->realms()->update('x', new Realm(realm: 'x')), []],
             'realms.delete' => ['DELETE', '/admin/realms/x', static fn (AdminClient $a) => $a->realms()->delete('x'), []],
             'roles.create' => ['POST', self::BASE . '/roles', static fn (AdminClient $a) => $a->roles()->create(new Role(name: 'n')), []],
             'roles.update' => ['PUT', self::BASE . '/roles/n', static fn (AdminClient $a) => $a->roles()->update('n', new Role(name: 'n')), []],

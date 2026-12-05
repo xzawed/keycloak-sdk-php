@@ -10,6 +10,7 @@ use Fschmtt\Keycloak\Representation\User;
 use Fschmtt\Keycloak\Collection\UserCollection;
 use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\EncodableBody;
+use Xzawed\Keycloak\Internal\PathSegment;
 
 final class UsersResource
 {
@@ -45,9 +46,12 @@ final class UsersResource
         ErrorTranslation::call(fn () => $this->kc->users()->create($this->realm, $user));
     }
 
+    /** ⚠️ The id goes into the path as one encoded segment; `.` and `..` are refused before any request ({@see PathSegment}). Same for update and delete. */
     public function get(string $userId): User
     {
-        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): User => $this->kc->users()->get($this->realm, $userId));
+        $id = PathSegment::of($userId);
+
+        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): User => $this->kc->users()->get($this->realm, $id));
     }
 
     /**
@@ -56,8 +60,9 @@ final class UsersResource
      */
     public function update(string $userId, #[\SensitiveParameter] User $user): void
     {
+        $id = PathSegment::of($userId);
         EncodableBody::check($user);
-        ErrorTranslation::call(fn () => $this->kc->users()->update($this->realm, $userId, $user));
+        ErrorTranslation::call(fn () => $this->kc->users()->update($this->realm, $id, $user));
     }
 
     /** ⚠️ The search criteria go into the query — just as the cause copy strips the URL's query, they are hidden from a failure error's trace arguments too (findIdByUsername as well). */
@@ -68,7 +73,8 @@ final class UsersResource
 
     public function delete(string $userId): void
     {
-        ErrorTranslation::call(fn () => $this->kc->users()->delete($this->realm, $userId));
+        $id = PathSegment::of($userId);
+        ErrorTranslation::call(fn () => $this->kc->users()->delete($this->realm, $id));
     }
 
     /** Convenience: looks up a created user's id by username (needed because create is void). */
