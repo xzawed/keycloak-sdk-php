@@ -135,4 +135,38 @@ final class KeycloakConfigTest extends TestCase
         self::assertSame(0.001, $c->readTimeout);
         self::assertSame(0, $c->clockSkew);
     }
+
+    /** @return iterable<string, array{string}> */
+    public static function dotSegmentRealms(): iterable
+    {
+        yield 'single dot' => ['.'];
+        yield 'double dot' => ['..'];
+    }
+
+    #[DataProvider('dotSegmentRealms')]
+    public function testConfigRealmDotSegmentRejected(string $realm): void
+    {
+        try {
+            (static fn (): KeycloakConfig => new KeycloakConfig(serverUrl: 'https://kc:8080', realm: $realm, clientId: 'c'))();
+            self::fail('a realm of "." or ".." must be rejected at config time');
+        } catch (KeycloakConfigError $e) {
+            self::assertStringContainsString('cannot be "." or ".."', $e->getMessage());
+        }
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function nonDotSegmentRealms(): iterable
+    {
+        yield 'encoded dots' => ['%2e%2e'];
+        yield 'slash' => ['a/b'];
+        yield 'three dots' => ['...'];
+        yield 'plain' => ['myrealm'];
+    }
+
+    #[DataProvider('nonDotSegmentRealms')]
+    public function testConfigRealmDotSegmentLookalikesStillAccepted(string $realm): void
+    {
+        $c = new KeycloakConfig(serverUrl: 'https://kc:8080', realm: $realm, clientId: 'c');
+        self::assertSame($realm, $c->realm);
+    }
 }
