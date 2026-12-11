@@ -50,6 +50,24 @@ final class AdminPathSegmentTest extends TestCase
         '%2E%2E' => '%252E%252E',
         ';' => '%3B',
         '...' => '...',
+        // 통제 칸 — 인코딩할 수 있는 값은 이전과 같은 바이트로 나간다(쌍 · U+FFFD · U+FFFE).
+        "\xF0\x9F\x98\x80" => '%F0%9F%98%80',
+        "\xEF\xBF\xBD" => '%EF%BF%BD',
+        "\xEF\xBF\xBE" => '%EF%BF%BE',
+    ];
+
+    private const UNENCODABLE_MESSAGE = 'admin request failed: a path segment has no valid UTF-8 encoding';
+
+    /**
+     * 유효한 UTF-8 인코딩이 없는 바이트열 — 높은 · 낮은 짝 없는 서로게이트(WTF-8), 0xFF, 잘린 열, 과대 인코딩. 값 → 사람이 읽는 이름.
+     * 바이트로 만든다(타이핑한 이스케이프는 도구가 풀어 버린다).
+     */
+    private const UNENCODABLE = [
+        "\xED\xA0\x80" => 'lone high surrogate',
+        "\xED\xB3\xBF" => 'lone low surrogate',
+        "\xFF" => '0xFF',
+        "a\xE2\x82" => 'truncated',
+        "\xC0\xAF" => 'overlong',
     ];
 
     /** 프록시 환경변수 — 있으면 요청이 이 서버로 곧장 가지 않는다. 시험마다 비우고 되돌린다. */
@@ -279,6 +297,19 @@ final class AdminPathSegmentTest extends TestCase
         return $rows;
     }
 
+    /** @return array<string, array{string, string}> 메서드 × 유효한 UTF-8 인코딩이 없는 값 */
+    public static function unencodableRows(): array
+    {
+        $rows = [];
+        foreach (array_keys(self::methods()) as $name) {
+            foreach (self::UNENCODABLE as $value => $label) {
+                $rows["$name · $label"] = [$name, $value];
+            }
+        }
+
+        return $rows;
+    }
+
     /** @return array<string, array{string, string, string}> 메서드 × 값 × 전송 */
     public static function encodedRows(): array
     {
@@ -332,7 +363,48 @@ final class AdminPathSegmentTest extends TestCase
     }
 
     /**
-     * 나머지 값은 한 경로 조각으로 — unreserved 밖의 바이트는 전부 대문자 `%XX`. 그 메서드의 HTTP 메서드로, 기대한 대상에, 정확히 한
+     * 유효한 UTF-8 인코딩이 없는 값은 요청 전에 거부한다 — 전송 오류, 이 문구, 원인 없음(값을 옮기지 않는다). 차가운 클라이언트라
+     * 토큰 · serverinfo 도 나가지 않았어야 한다.
+     */
+    #[DataProvider('unencodableRows')]
+    public function testAdminPathSegmentUnencodableValueIsRefusedBeforeAnyRequest(string $name, string $value): void
+    {
+        $call = self::methods()[$name][2];
+        self::route([]);
+        $admin = new AdminClient(self::config());
+
+        $outcome = self::outcome(static fn () => $call($admin, $value));
+        $sent = self::received();
+        $adminRequests = array_values(array_filter($sent, static fn (string $s): bool => str_contains($s, ' /admin/')));
+
+        self::assertSame(
+            ['outcome' => 'Xzawed\Keycloak\Exception\KeycloakTransportError: ' . self::UNENCODABLE_MESSAGE . ' (cause: none)', 'admin requests' => []],
+            ['outcome' => $outcome, 'admin requests' => $adminRequests],
+            "$name(" . bin2hex($value) . ') — sent: ' . json_encode($sent),
+        );
+    }
+
+    /**
+     * import 의 되읽기 값은 본문의 id · realm 이다 — 본문이 JSON 으로 쓰이지 못하는 값(유효한 UTF-8 없음)이면 **본문 검사가 먼저**
+     * 거부한다(`EncodableBody`, 다른 문구). 어느 쪽이든 POST 도 어떤 admin 요청도 나가지 않는다.
+     */
+    #[DataProvider('importUnencodableRows')]
+    public function testAdminPathSegmentUnencodableImportIsRefusedBeforeThePost(string $name, string $value): void
+    {
+        $call = self::imports()[$name][1];
+        self::route([]);
+        $admin = new AdminClient(self::config());
+
+        $outcome = self::outcome(static fn () => $call($admin, $value));
+        $sent = self::received();
+        $adminRequests = array_values(array_filter($sent, static fn (string $s): bool => str_contains($s, ' /admin/')));
+
+        self::assertStringStartsWith('Xzawed\Keycloak\Exception\KeycloakTransportError: admin request failed: ', $outcome);
+        self::assertSame([], $adminRequests, "$name(" . bin2hex($value) . ') — sent: ' . json_encode($sent));
+    }
+
+    /**
+     * 나머지 값은 한 경로 조각으로— unreserved 밖의 바이트는 전부 대문자 `%XX`. 그 메서드의 HTTP 메서드로, 기대한 대상에, 정확히 한
      * 요청. 호출은 성공한다(서버는 그 대상에만 답한다).
      */
     #[DataProvider('encodedRows')]
@@ -402,6 +474,19 @@ final class AdminPathSegmentTest extends TestCase
         foreach (array_keys(self::imports()) as $name) {
             foreach (['.', '..'] as $value) {
                 $rows["$name · $value"] = [$name, $value];
+            }
+        }
+
+        return $rows;
+    }
+
+    /** @return array<string, array{string, string}> import × 유효한 UTF-8 인코딩이 없는 값 */
+    public static function importUnencodableRows(): array
+    {
+        $rows = [];
+        foreach (array_keys(self::imports()) as $name) {
+            foreach (self::UNENCODABLE as $value => $label) {
+                $rows["$name · $label"] = [$name, $value];
             }
         }
 
