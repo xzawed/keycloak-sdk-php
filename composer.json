@@ -30,8 +30,7 @@
     "phpstan/phpstan-strict-rules": "^2.0",
     "phpstan/phpstan-phpunit": "^2.0",
     "friendsofphp/php-cs-fixer": "^3.95",
-    "roave/security-advisories": "dev-latest",
-    "testcontainers/testcontainers": "^1.0"
+    "roave/security-advisories": "dev-latest"
   },
   "autoload": { "psr-4": { "Xzawed\\Keycloak\\": "src/" } },
   "autoload-dev": { "psr-4": { "Xzawed\\Keycloak\\Tests\\": "tests/" } },
