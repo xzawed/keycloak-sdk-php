@@ -33,7 +33,10 @@ final class ClientsResource
     }
 
     /**
-     * fschmtt uses import (not create) — the id has to be set for the internal re-GET to work.
+     * fschmtt uses import (not create) — the id has to be set for the re-GET to work.
+     *
+     * ⚠️ The re-GET goes by the **body** id, as one encoded segment like {@see get()}; `.` and `..` are refused before the
+     * POST ({@see PathSegment}). With no id in the body the fschmtt import runs unchanged (POST, then a `TypeError`).
      *
      * ⚠️ The representation being sent can hold a client secret — it is hidden so it is not printed as a trace argument of
      * a failure error (update too).
@@ -41,7 +44,14 @@ final class ClientsResource
     public function import(#[\SensitiveParameter] Client $client): Client
     {
         EncodableBody::check($client);
-        return ErrorTranslation::call(fn (): Client => $this->kc->clients()->import($this->realm, $client));
+        $id = $client->getId();
+        if ($id === null) {
+            return ErrorTranslation::call(fn (): Client => $this->kc->clients()->import($this->realm, $client));
+        }
+        PathSegment::of($id);
+        ErrorTranslation::call(fn () => $this->kc->resource(RefetchlessUpdates::class)->importClient($this->realm, $client));
+
+        return $this->get($id);
     }
 
     /** ⚠️ The uuid goes into the path as one encoded segment; `.` and `..` are refused before any request ({@see PathSegment}). Same for update and delete. */

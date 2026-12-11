@@ -9,7 +9,8 @@ use Xzawed\Keycloak\Exception\KeycloakTransportError;
 /**
  * A caller value the admin facade puts into the URL path — an id, a role name, a realm name — becomes exactly one path
  * segment here. All fifteen facade methods that do so (get · update · delete × users · clients · groups · roles · realms)
- * go through `of()`; the config realm, query parameters and `raw()` do not.
+ * go through `of()`, and so do the clients · realms `import` re-reads (by the body id · realm name, checked before the
+ * POST); the config realm, query parameters and `raw()` do not.
  *
  * ⚠️ fschmtt drops the value into its path template as is, and the HTTP client resolves dot segments: `users()->delete('..')`
  * was sent as `DELETE /admin/realms/<realm>/`, which Keycloak 26.6 answers with 204 by **deleting the realm**. curl reads

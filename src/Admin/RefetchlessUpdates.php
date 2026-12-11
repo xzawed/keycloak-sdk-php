@@ -11,7 +11,8 @@ use Fschmtt\Keycloak\Representation\Realm;
 use Fschmtt\Keycloak\Resource\Resource as FschmttResource;
 
 /**
- * The clients and realms update as the one PUT the facade promises — the `Command` fschmtt builds, without its re-GET.
+ * The clients and realms update as the one PUT the facade promises — the `Command` fschmtt builds, without its re-GET —
+ * and the import POSTs without theirs (the facade re-reads by the encoded body id, see `importClient` · `importRealm`).
  *
  * ⚠️ fschmtt `Clients::update` and `Realms::update` follow the PUT with a GET of the id or realm name **in the body**
  * (`$updatedClient->getId()` · `$updatedRealm->getRealm()`), not the path value: a second admin request whose path segment
@@ -37,6 +38,29 @@ final class RefetchlessUpdates extends FschmttResource
                 'clientUuid' => $clientUuid,
             ],
             $client,
+        ));
+    }
+
+    /** The POST of `Clients::import` alone — the facade re-reads by the encoded id itself. ⚠️ Hidden for the same reason. */
+    public function importClient(string $realm, #[\SensitiveParameter] Client $client): void
+    {
+        $this->commandExecutor->executeCommand(new Command(
+            '/admin/realms/{realm}/clients',
+            Method::POST,
+            [
+                'realm' => $realm,
+            ],
+            $client,
+        ));
+    }
+
+    /** The POST of `Realms::import` alone — the facade re-reads by the encoded realm name itself. ⚠️ Hidden for the same reason. */
+    public function importRealm(#[\SensitiveParameter] Realm $realm): void
+    {
+        $this->commandExecutor->executeCommand(new Command(
+            '/admin/realms',
+            Method::POST,
+            payload: $realm,
         ));
     }
 

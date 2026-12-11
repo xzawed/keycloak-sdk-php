@@ -87,6 +87,10 @@ final class HostilePathMatrixTest extends TestCase
             . '(FacadeDumpTest::EXEMPT 와 같은 이유). 그 경로는 행 Admin\\RolesResource::update 가 TOKEN_GRANT 로 잰다.',
         'Admin\\RefetchlessUpdates::client' => 'ClientsResource::update 안에서 만들어 곧바로 버린다 — Admin\\RenamableRoles::updateByName 과 '
             . '같은 이유. 그 경로는 행 Admin\\ClientsResource::update 가 잰다.',
+        'Admin\\RefetchlessUpdates::importClient' => 'ClientsResource::import 안에서 만들어 곧바로 버린다 — Admin\\RenamableRoles::updateByName 과 '
+            . '같은 이유. 그 경로는 행 Admin\\ClientsResource::import 가 잰다.',
+        'Admin\\RefetchlessUpdates::importRealm' => 'RealmsResource::import 안에서 만들어 곧바로 버린다 — Admin\\RenamableRoles::updateByName 과 '
+            . '같은 이유. 그 경로는 행 Admin\\RealmsResource::import 가 잰다.',
         'Admin\\RefetchlessUpdates::realm' => 'RealmsResource::update 안에서 만들어 곧바로 버린다 — Admin\\RenamableRoles::updateByName 과 '
             . '같은 이유. 그 경로는 행 Admin\\RealmsResource::update 가 잰다.',
         'Internal\\PkceKeycloakProvider::getResponse' => 'league 가 토큰 요청을 보내는 자리(상한 싱크를 단다) — AuthClient 의 private 프로퍼티로만 '

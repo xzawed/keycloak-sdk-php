@@ -47,7 +47,8 @@ final class RealmsResource
     }
 
     /**
-     * import (not create) — internal re-GET by realm name.
+     * import (not create) — the re-GET goes by the **body** realm name, as one encoded segment like {@see get()}; `.` and
+     * `..` are refused before the POST ({@see PathSegment}). With no name in the body the fschmtt import runs unchanged.
      *
      * ⚠️ The representation being sent can hold secrets (client, user and SMTP credentials) — it is hidden so it is not
      * printed as a trace argument of a failure error (update too).
@@ -55,7 +56,14 @@ final class RealmsResource
     public function import(#[\SensitiveParameter] Realm $realm): Realm
     {
         EncodableBody::check($realm);
-        return ErrorTranslation::call(fn (): Realm => $this->kc->realms()->import($realm));
+        $name = $realm->getRealm();
+        if ($name === null) {
+            return ErrorTranslation::call(fn (): Realm => $this->kc->realms()->import($realm));
+        }
+        PathSegment::of($name);
+        ErrorTranslation::call(fn () => $this->kc->resource(RefetchlessUpdates::class)->importRealm($realm));
+
+        return $this->get($name);
     }
 
     public function delete(string $realm): void

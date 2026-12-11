@@ -380,4 +380,82 @@ final class AdminPathSegmentTest extends TestCase
             "$verb $segment [$transport]",
         );
     }
+
+    /**
+     * import 는 POST 뒤에 **본문의** id · realm 이름으로 되읽는다 — fschmtt 는 그 값을 경로에 그대로 끼웠다(`..` 는 `GET /admin/` 으로
+     * 접혔다). 이제 POST 앞에 `PathSegment` 로 거른다. [종류, 값을 담은 representation, POST 대상, 되읽기 앞 경로, 되읽기 답].
+     *
+     * @return array<string, array{0: string, 1: \Closure(AdminClient, string): mixed, 2: string, 3: string, 4: string}>
+     */
+    private static function imports(): array
+    {
+        return [
+            'clients.import' => ['client', static fn (AdminClient $a, string $v) => $a->clients()->import(new Client(id: $v, clientId: 'q')), self::REALM_PATH . '/clients', self::REALM_PATH . '/clients/', '{"id":"x"}'],
+            'realms.import' => ['realm', static fn (AdminClient $a, string $v) => $a->realms()->import(new Realm(realm: $v)), '/admin/realms', '/admin/realms/', '{"realm":"x"}'],
+        ];
+    }
+
+    /** @return array<string, array{string, string}> import × `.` · `..` */
+    public static function importRefusedRows(): array
+    {
+        $rows = [];
+        foreach (array_keys(self::imports()) as $name) {
+            foreach (['.', '..'] as $value) {
+                $rows["$name · $value"] = [$name, $value];
+            }
+        }
+
+        return $rows;
+    }
+
+    /** @return array<string, array{string, string}> import × 값(보통 id 포함) */
+    public static function importEncodedRows(): array
+    {
+        $rows = [];
+        foreach (array_keys(self::imports()) as $name) {
+            foreach (['normal-id' => 'normal-id', 'a/b' => 'a%2Fb', 'a b' => 'a%20b', 'x?y' => 'x%3Fy', 'x#y' => 'x%23y', '...' => '...'] as $value => $segment) {
+                $rows["$name · $value"] = [$name, $value];
+            }
+        }
+
+        return $rows;
+    }
+
+    /** 본문의 id · realm 이 `.` · `..` 면 아무것도 보내지 않는다 — POST 도 없다(만들어 놓고 되읽지 못하는 일이 없게). */
+    #[DataProvider('importRefusedRows')]
+    public function testImportRereadPathSegmentRefusesADotBeforeThePost(string $name, string $value): void
+    {
+        $call = self::imports()[$name][1];
+        self::route([]);
+        $admin = new AdminClient(self::config());
+
+        $outcome = self::outcome(static fn () => $call($admin, $value));
+        $sent = self::received();
+        $adminRequests = array_values(array_filter($sent, static fn (string $s): bool => str_contains($s, ' /admin/')));
+
+        self::assertSame(
+            ['outcome' => 'Xzawed\Keycloak\Exception\KeycloakTransportError: ' . self::MESSAGE . ' (cause: none)', 'admin requests' => []],
+            ['outcome' => $outcome, 'admin requests' => $adminRequests],
+            "$name('$value') — sent: " . json_encode($sent),
+        );
+    }
+
+    /** POST 는 그대로고, 되읽기는 `get()` 이 보내는 것과 같은 인코딩된 한 조각이다. 결과 representation 도 되읽은 것이다. */
+    #[DataProvider('importEncodedRows')]
+    public function testImportRereadPathSegmentSendsThePostThenOneEncodedSegment(string $name, string $value): void
+    {
+        [, $call, $post, $prefix, $answer] = self::imports()[$name];
+        $segment = rawurlencode($value);
+        $admin = new AdminClient(self::config());
+        $admin->raw()->getVersion();
+        self::route(["POST $post" => ['status' => 201], "GET $prefix$segment" => ['head' => $answer]]);
+
+        $outcome = self::outcome(static fn () => $call($admin, $value));
+
+        self::assertSame(
+            ['requests' => ["POST $post", "GET $prefix$segment"], 'outcome' => 'ok'],
+            ['requests' => self::received(), 'outcome' => $outcome],
+            "$name('$value')",
+        );
+    }
 }
