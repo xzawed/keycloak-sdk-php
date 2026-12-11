@@ -26,7 +26,7 @@ final class ComposerRequirementsTest extends TestCase
     {
         return [
             'ext-curl' => ['ext-curl', '*'],
-            'guzzlehttp/guzzle' => ['guzzlehttp/guzzle', '^7.15.2'],
+            'guzzlehttp/guzzle' => ['guzzlehttp/guzzle', '^7.17.4'],
             'guzzlehttp/psr7' => ['guzzlehttp/psr7', '^2.12.3'],
         ];
     }
