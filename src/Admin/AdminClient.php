@@ -13,6 +13,7 @@ use Psr\Http\Message\RequestInterface;
 use Xzawed\Keycloak\Http\HttpOptions;
 use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\BearerToken;
+use Xzawed\Keycloak\Internal\RealmSegment;
 use Xzawed\Keycloak\Internal\TokenResponseCap;
 use Xzawed\Keycloak\KeycloakConfig;
 use Xzawed\Keycloak\Exception\KeycloakConfigError;
@@ -41,12 +42,14 @@ final class AdminClient
         $stack->push(TokenResponseCap::middleware(self::isTokenGrant(...), 'admin token response'), 'token_response_cap');
         $stack->push(AdminResponseBody::middleware(self::isTokenGrant(...)), 'admin_response_body');
         $guzzle = new GuzzleClient(['handler' => $stack] + HttpOptions::guzzle($config));
+        // fschmtt 은 부여 URL 을 `{base}/realms/{realm}/protocol/openid-connect/token` 으로 날것 그대로 잇는다 — 그래서 auth 레인의
+        // issuer 조각을 넘긴다(그 토큰 URL 과 같다). 전에는 realm `%2e%2e` 를 Guzzle 이 점 조각으로 풀어 `/protocol/...` 로 접었다(404).
         $this->kc = ErrorTranslation::call(fn (): Keycloak => (new Builder())
             ->withBaseUrl($config->serverUrl)
             ->withGrantType(GrantType::clientCredentials(
                 clientId: $config->clientId,
                 clientSecret: $config->clientSecret,
-                realm: $config->realm,
+                realm: RealmSegment::of($config->realm),
             ))
             ->withHttpClient($guzzle)
             ->build());

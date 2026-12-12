@@ -11,16 +11,24 @@ use Fschmtt\Keycloak\Collection\ClientCollection;
 use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\EncodableBody;
 use Xzawed\Keycloak\Internal\PathSegment;
+use Xzawed\Keycloak\Internal\RealmSegment;
 
 final class ClientsResource
 {
+    /** The realm as it goes into the admin path — see {@see UsersResource::__construct()}. */
+    private readonly string $segment;
+
     /**
      * @param Keycloak $kc Used as-is, including the redirect setting of the HTTP client it was built with — see
      *   {@see UsersResource::__construct()}. Build it with
      *   `withHttpClient(new \GuzzleHttp\Client(['allow_redirects' => false]))`, as the admin facade of
      *   `KeycloakClient::create()` does.
+     * @param string $realm The realm NAME, sent as its issuer segment — see {@see UsersResource::__construct()}.
      */
-    public function __construct(private readonly Keycloak $kc, private readonly string $realm) {}
+    public function __construct(private readonly Keycloak $kc, private readonly string $realm)
+    {
+        $this->segment = RealmSegment::of($realm);
+    }
 
     /**
      * ⚠️ The fschmtt client holds the credentials, so a dump printed the client secret verbatim (measured 2026-09-26).
@@ -46,10 +54,10 @@ final class ClientsResource
         EncodableBody::check($client);
         $id = $client->getId();
         if ($id === null) {
-            return ErrorTranslation::call(fn (): Client => $this->kc->clients()->import($this->realm, $client));
+            return ErrorTranslation::call(fn (): Client => $this->kc->clients()->import($this->segment, $client));
         }
         PathSegment::of($id);
-        ErrorTranslation::call(fn () => $this->kc->resource(RefetchlessUpdates::class)->importClient($this->realm, $client));
+        ErrorTranslation::call(fn () => $this->kc->resource(RefetchlessUpdates::class)->importClient($this->segment, $client));
 
         return $this->get($id);
     }
@@ -59,19 +67,19 @@ final class ClientsResource
     {
         $id = PathSegment::of($clientUuid);
 
-        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Client => $this->kc->clients()->get($this->realm, $id));
+        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Client => $this->kc->clients()->get($this->segment, $id));
     }
 
     /** ⚠️ The search criteria go into the query — just as the cause copy strips the URL's query, they are hidden from a failure error's trace arguments too. */
     public function all(#[\SensitiveParameter] ?Criteria $criteria = null): ClientCollection
     {
-        return ErrorTranslation::read(AdminResponseBody::LIST, $this->kc->getVersion(...), fn (): ClientCollection => $this->kc->clients()->all($this->realm, $criteria));
+        return ErrorTranslation::read(AdminResponseBody::LIST, $this->kc->getVersion(...), fn (): ClientCollection => $this->kc->clients()->all($this->segment, $criteria));
     }
 
     public function delete(string $clientUuid): void
     {
         $id = PathSegment::of($clientUuid);
-        ErrorTranslation::call(fn () => $this->kc->clients()->delete($this->realm, $id));
+        ErrorTranslation::call(fn () => $this->kc->clients()->delete($this->segment, $id));
     }
 
     /**
@@ -84,6 +92,6 @@ final class ClientsResource
     {
         $id = PathSegment::of($clientUuid);
         EncodableBody::check($client);
-        ErrorTranslation::call(fn () => $this->kc->resource(RefetchlessUpdates::class)->client($this->realm, $id, $client));
+        ErrorTranslation::call(fn () => $this->kc->resource(RefetchlessUpdates::class)->client($this->segment, $id, $client));
     }
 }

@@ -17,7 +17,8 @@ declare(strict_types=1);
  *   없을 때만), "chunked": bool(Content-Length 대신 Transfer-Encoding: chunked — stall 은 청크 안의 바이트로 센다),
  *   "cl": int(본문과 상관없이 이 Content-Length 를 단다 — 규격을 어기는 서버),
  *   "interim": {"status": 1xx, "headers": {이름: 값}}(최종 응답 앞에 중간 응답 하나를 보낸다)}`. 204 에는 Content-Length 를 달지 않는다.
- * 경로가 없으면: GET /admin/serverinfo 는 버전, `/protocol/openid-connect/token` 은 쓸 수 있는 토큰, 그 밖은 404.
+ * 경로가 없으면: GET /admin/serverinfo 는 버전, `/protocol/openid-connect/token` 은 쓸 수 있는 토큰, 그 밖은 404. 상태의
+ * `"strict": true` 면 토큰 기본값이 없다 — 토큰도 routes 에 적은 그 경로에만 답하고 다른 토큰 경로는 404 다(`AdminSelfGrantRealmTest`).
  * `CONNECT` 는 프록시처럼 받는다 — 터널 너머 요청을 같은 연결에서 이 서버가 받는다(경로 "CONNECT" 의 {"close": true} 면 받지 않고 닫는다).
  * 요청마다 응답이 끝나거나 클라이언트가 닫은 뒤 `<디렉터리>/sent.log` 에 한 줄을 남긴다 — `{"method", "path", "nonce",
  * "written": 써 보낸 본문 바이트, "got": 받은 요청 본문 바이트, "declared": 요청의 Content-Length, "continued": 100 Continue 를
@@ -209,7 +210,7 @@ for (;;) {
     if (!is_array($spec)) {
         $spec = match (true) {
             $method === 'GET' && $path === '/admin/serverinfo' => ['head' => '{"systemInfo":{"version":"26.6.0"}}'],
-            str_ends_with($path, '/protocol/openid-connect/token') => [
+            ($state['strict'] ?? false) !== true && str_ends_with($path, '/protocol/openid-connect/token') => [
                 'head' => (string) json_encode(['access_token' => $token(), 'token_type' => 'Bearer', 'expires_in' => 300]),
             ],
             default => ['status' => 404, 'head' => '{"error":"not found"}'],

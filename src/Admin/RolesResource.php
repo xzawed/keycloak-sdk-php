@@ -10,16 +10,24 @@ use Fschmtt\Keycloak\Collection\RoleCollection;
 use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\EncodableBody;
 use Xzawed\Keycloak\Internal\PathSegment;
+use Xzawed\Keycloak\Internal\RealmSegment;
 
 final class RolesResource
 {
+    /** The realm as it goes into the admin path — see {@see UsersResource::__construct()}. */
+    private readonly string $segment;
+
     /**
      * @param Keycloak $kc Used as-is, including the redirect setting of the HTTP client it was built with — see
      *   {@see UsersResource::__construct()}. Build it with
      *   `withHttpClient(new \GuzzleHttp\Client(['allow_redirects' => false]))`, as the admin facade of
      *   `KeycloakClient::create()` does.
+     * @param string $realm The realm NAME, sent as its issuer segment — see {@see UsersResource::__construct()}.
      */
-    public function __construct(private readonly Keycloak $kc, private readonly string $realm) {}
+    public function __construct(private readonly Keycloak $kc, private readonly string $realm)
+    {
+        $this->segment = RealmSegment::of($realm);
+    }
 
     /**
      * ⚠️ The fschmtt client holds the credentials, so a dump printed the client secret verbatim (measured 2026-09-26).
@@ -35,7 +43,7 @@ final class RolesResource
     public function create(#[\SensitiveParameter] Role $role): void
     {
         EncodableBody::check($role);
-        ErrorTranslation::call(fn () => $this->kc->roles()->create($this->realm, $role));
+        ErrorTranslation::call(fn () => $this->kc->roles()->create($this->segment, $role));
     }
 
     /** ⚠️ The name goes into the path as one encoded segment; `.` and `..` are refused before any request ({@see PathSegment}). Same for update and delete. */
@@ -43,18 +51,18 @@ final class RolesResource
     {
         $name = PathSegment::of($roleName);
 
-        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Role => $this->kc->roles()->get($this->realm, $name));
+        return ErrorTranslation::read(AdminResponseBody::OBJECT, $this->kc->getVersion(...), fn (): Role => $this->kc->roles()->get($this->segment, $name));
     }
 
     public function all(): RoleCollection
     {
-        return ErrorTranslation::read(AdminResponseBody::LIST, $this->kc->getVersion(...), fn (): RoleCollection => $this->kc->roles()->all($this->realm));
+        return ErrorTranslation::read(AdminResponseBody::LIST, $this->kc->getVersion(...), fn (): RoleCollection => $this->kc->roles()->all($this->segment));
     }
 
     public function delete(string $roleName): void
     {
         $name = PathSegment::of($roleName);
-        ErrorTranslation::call(fn () => $this->kc->roles()->delete($this->realm, $name));
+        ErrorTranslation::call(fn () => $this->kc->roles()->delete($this->segment, $name));
     }
 
     /**
@@ -70,7 +78,7 @@ final class RolesResource
         $current = PathSegment::of($name);
         EncodableBody::check($role);
         ErrorTranslation::call(
-            fn () => $this->kc->resource(RenamableRoles::class)->updateByName($this->realm, $current, $role),
+            fn () => $this->kc->resource(RenamableRoles::class)->updateByName($this->segment, $current, $role),
         );
     }
 }
