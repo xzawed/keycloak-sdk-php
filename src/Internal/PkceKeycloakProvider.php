@@ -29,6 +29,16 @@ final class PkceKeycloakProvider extends Keycloak
     }
 
     /**
+     * ⚠️ Upstream builds its token · authorization · logout URLs itself as `authServerUrl . '/realms/' . realm` — the raw
+     * realm, so `a/b` went out as two segments and Guzzle folded `%2e%2e` away (`POST /protocol/openid-connect/token`,
+     * `RealmIssuerSegmentTest`). They hang off the same issuer as `OidcEndpoints` (`RealmSegment`).
+     */
+    protected function getBaseUrlWithRealm(): string
+    {
+        return RealmSegment::issuer($this->authServerUrl, $this->realm);   // both set by `AuthClient`'s constructor
+    }
+
+    /**
      * league's `AccessToken` constructor throws an SPL `\InvalidArgumentException` when `access_token` is empty — that fell into
      * `AuthClient`'s catch-all as a transport failure while `ClientCredentialsTokenProvider` called the same response an auth
      * failure. A finished response with no usable access token is an auth failure, so the verdict is made here, before league,

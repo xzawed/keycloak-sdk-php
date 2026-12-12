@@ -49,11 +49,11 @@ final class JwtValidatorTest extends TestCase
         $this->key = ['priv' => $priv, 'jwk' => $jwk];
     }
 
-    private function validator(?string $expectedAudience = null): JwtValidator
+    private function validator(?string $expectedAudience = null, string $realm = 'it-realm'): JwtValidator
     {
         $cfg = new KeycloakConfig(
             serverUrl: 'https://kc:8080',
-            realm: 'it-realm',
+            realm: $realm,
             clientId: 'it-client',
             expectedAudience: $expectedAudience,
         );
@@ -161,6 +161,22 @@ final class JwtValidatorTest extends TestCase
         $c['iss'] = 'http://evil/realms/it-realm';
         $this->expectException(TokenValidationError::class);
         $this->validator()->validate($this->sign($c));
+    }
+
+    /**
+     * realm `my realm` 의 토큰에 Keycloak 이 싣는 iss 는 `/realms/my%20realm` 이다(Keycloak 26.6 실측) — 그것을 받고, 날것 realm 을
+     * 끼운 iss 는 거부한다(정확 일치 규칙은 그대로다).
+     */
+    public function testRealmIssuerSegmentIsTheIssuerTheValidatorCompares(): void
+    {
+        $validator = $this->validator(realm: 'my realm');
+        $keycloaks = ['iss' => 'https://kc:8080/realms/my%20realm'] + $this->goodClaims();
+        $raw = ['iss' => 'https://kc:8080/realms/my realm'] + $this->goodClaims();
+
+        self::assertSame('https://kc:8080/realms/my%20realm', $validator->validate($this->sign($keycloaks))->issuer);
+        $this->expectException(TokenValidationError::class);
+        $this->expectExceptionMessage('issuer mismatch');
+        $validator->validate($this->sign($raw));
     }
 
     public function testRejectsAudienceNotContainingClient(): void
