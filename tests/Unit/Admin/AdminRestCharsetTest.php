@@ -48,6 +48,10 @@ use Xzawed\Keycloak\KeycloakConfig;
  * same read (class, message, code, admin status). Keycloak 26.6 answers all ten with that shape; fschmtt maps any value
  * into a representation or collection (a string read as a get → an empty User · an object read as a list → a collection of
  * empty Users). A body that is no JSON text — the control `not json` itself — still reaches fschmtt's decoder, as on main.
+ *
+ * Registry admin-list-element-shape-divergent adds the elements: a list read uses the array only when every element is a
+ * JSON object (`{}` is, `[]` is not) — any other element is that same `not json` error. On main 66ff862a fschmtt read
+ * `null` · `1` · a string · `true` · `[]` as an element into an empty representation.
  */
 final class AdminRestCharsetTest extends TestCase
 {
@@ -355,6 +359,73 @@ final class AdminRestCharsetTest extends TestCase
         ];
     }
 
+    /**
+     * Registry admin-list-element-shape-divergent — cell → an `application/json` body of a list read whose top level is an
+     * array holding an element that is not a JSON object.
+     *
+     * @return array<string, string>
+     */
+    private static function elementRefusedCells(): array
+    {
+        $marker = '{"id":"' . self::W_MARKER . '"}';
+
+        return [
+            '[null]' => '[null]',
+            '[1]' => '[1]',
+            '[string]' => '["' . self::W_MARKER . '"]',
+            '[true]' => '[true]',
+            '[false]' => '[false]',
+            '[[]]' => '[[]]',
+            '[[object]]' => '[[' . $marker . ']]',
+            'an object, then null' => '[' . $marker . ',null]',
+            'an object, then an empty array' => '[{},[]]',
+        ];
+    }
+
+    /**
+     * Registry admin-list-element-shape-divergent — cell → [an `application/json` array of JSON objects, what the list read
+     * returns].
+     *
+     * @return array<string, array{string, array{int, ?string}}>
+     */
+    private static function elementUsedCells(): array
+    {
+        return [
+            '[{}]' => ['[{}]', [1, null]],
+            '[{w-marker: 1}]' => ['[{"' . self::W_MARKER . '":1}]', [1, null]],
+            'two objects' => ['[{"id":"' . self::W_MARKER . '"},{}]', [2, self::W_MARKER]],
+            'whitespace around' => [" [ {} ,\n{} ] ", [2, null]],
+        ];
+    }
+
+    /**
+     * @param list<string> $cells
+     * @return array<string, array{string, string}> list read, cell
+     */
+    private static function listRows(array $cells): array
+    {
+        $rows = [];
+        foreach (self::reads() as $read => [, $list]) {
+            foreach ($list ? $cells : [] as $cell) {
+                $rows["$read · $cell"] = [$read, $cell];
+            }
+        }
+
+        return $rows;
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function elementRefusedRows(): array
+    {
+        return self::listRows(array_keys(self::elementRefusedCells()));
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function elementUsedRows(): array
+    {
+        return self::listRows(array_keys(self::elementUsedCells()));
+    }
+
     /** @return array<string, array{string, string}> read, cell — every read with every cell of its kind */
     public static function shapeRefusedRows(): array
     {
@@ -488,6 +559,34 @@ final class AdminRestCharsetTest extends TestCase
     public function testAdminRestCharsetTopLevelValueOfTheReadsShapeIsUsed(string $read, string $cell): void
     {
         [$body, $expected] = self::shapeUsedCells(self::reads()[$read][1])[$cell];
+        [$result, $error] = self::outcome($read, self::JSON, $body);
+
+        self::assertNull($error, $error === null ? '' : $error::class . ': ' . $error->getMessage());
+        self::assertSame($expected, $result);
+    }
+
+    /**
+     * Every element of a list read's array is a JSON object — else the same error as a 2xx body `not json` on that read
+     * (class, message, code, admin status), with the same cause policy (a sanitized copy, quoting no body). Measured on main
+     * 66ff862a: all five list reads returned a collection for every cell (`[1, null]` — fschmtt read each element as an
+     * empty representation).
+     */
+    #[DataProvider('elementRefusedRows')]
+    public function testAdminRestCharsetListElementNotAnObjectIsTheNotJsonError(string $read, string $cell): void
+    {
+        self::assertRefusedLikeNotJson($read, self::JSON, self::elementRefusedCells()[$cell]);
+        // The cause policy of `not json` (pinned by testAdminRestCharsetNoJsonTextIsMainsDecoderErrorOnEveryRead): a
+        // sanitized copy, never the original.
+        [, $error] = self::outcome($read, self::JSON, self::elementRefusedCells()[$cell]);
+        self::assertNotNull($error);
+        $previous = $error->getPrevious();
+        self::assertSame(SanitizedCause::class, $previous === null ? null : $previous::class);
+    }
+
+    #[DataProvider('elementUsedRows')]
+    public function testAdminRestCharsetListOfObjectsIsUsed(string $read, string $cell): void
+    {
+        [$body, $expected] = self::elementUsedCells()[$cell];
         [$result, $error] = self::outcome($read, self::JSON, $body);
 
         self::assertNull($error, $error === null ? '' : $error::class . ': ' . $error->getMessage());

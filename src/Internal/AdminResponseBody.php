@@ -60,7 +60,8 @@ use Psr\Http\Message\StreamInterface;
  * sent, so every request of the call — fschmtt's re-GET after an import or update too — is judged the same way.
  * The same facade call passes a 2xx to a GET on to fschmtt only when its media type is `application/json`
  * (`refuseNotJsonMedia` — batch v), and the GET of a facade read (`shaped()`) only when the body's top-level JSON value
- * has the read's shape (`refuseOtherShape` — batch w).
+ * has the read's shape, and for a list read every element is a JSON object (`refuseOtherShape` — batch w · registry
+ * admin-list-element-shape-divergent).
  * ⚠️ A `raw()` call is not a facade call: it keeps fschmtt's reading of a 3xx (and of any 2xx media type). The count of running facade calls is
  * process-wide state, so a `raw()` request sent while a facade call is running elsewhere in the process — possible only
  * where calls interleave, as coroutines can — is refused as well.
@@ -69,7 +70,7 @@ use Psr\Http\Message\StreamInterface;
  */
 final class AdminResponseBody
 {
-    /** A list read's shape — its 2xx body's top-level JSON value is an array (`shaped()`). */
+    /** A list read's shape — its 2xx body's top-level JSON value is an array of JSON objects (`shaped()`). */
     public const LIST = '[';
 
     /** A get read's shape — its 2xx body's top-level JSON value is an object (`shaped()`). */
@@ -103,8 +104,9 @@ final class AdminResponseBody
 
     /**
      * Runs the GET of one facade read inside a facade call — the 2xx body of a GET it sends is passed on to fschmtt only
-     * when its top-level JSON value has `$shape` (`refuseOtherShape`). fschmtt maps any JSON value into a representation
-     * or collection (a string read as a get → an empty User · an object read as a list → a collection of empty Users),
+     * when its top-level JSON value has `$shape`, every element a JSON object for `LIST` (`refuseOtherShape`). fschmtt maps
+     * any JSON value into a representation or collection (a string read as a get → an empty User · an object read as a list
+     * → a collection of empty Users · a `null` element → an empty User),
      * so the shape is judged here, on the body before fschmtt decodes it. Keycloak 26.6 answers the ten facade reads
      * with an array (list) or an object (get).
      *
@@ -241,12 +243,16 @@ final class AdminResponseBody
      * 배열, get 은 객체; `null` 도 아니다). 미디어 타입 판정(`refuseNotJsonMedia`) 뒤에 선다. 던지는 것은 그것과 같은 그물로 가
      * `not json` 과 같은 형 · 메시지 · 코드 · 상태다 — 본문의 값은 싣지 않는다.
      *
-     * 거부하는 것은 **완전한 JSON 텍스트**인데 최상위가 다른 모양인 본문뿐이다. 최상위 값은 JSON 공백(RFC 8259 §2 — SP · HTAB ·
-     * LF · CR) 뒤의 첫 바이트가 정한다(배열은 `[`, 객체는 `{` 로만 열린다) — 그것이 맞으면 더 보지 않는다(그 뒤가 JSON 이 아니면
-     * fschmtt 가 푼다). 맞지 않으면 본문 전체가 JSON 텍스트인지 fschmtt 와 같은 판정(`json_validate`, 깊이 512 — Symfony
+     * 거부하는 것은 **완전한 JSON 텍스트**인데 최상위(목록은 원소까지 — 아래)가 다른 모양인 본문뿐이다. 최상위 값은 JSON 공백
+     * (RFC 8259 §2 — SP · HTAB · LF · CR) 뒤의 첫 바이트가 정한다(배열은 `[`, 객체는 `{` 로만 열린다) — get 은 그것이 맞으면 더 보지
+     * 않는다(그 뒤가 JSON 이 아니면 fschmtt 가 푼다). 맞지 않으면 본문 전체가 JSON 텍스트인지 fschmtt 와 같은 판정(`json_validate`, 깊이 512 — Symfony
      * `JsonDecode` 의 기본)으로 본다: JSON 텍스트가 아닌 본문(`not json` · `[x` · 잘린 본문 · 빈 본문 · BOM · UTF-8 아님)은
      * main 그대로 fschmtt 의 디코더로 가 같은 오류 · 같은 원인 사본이 된다(리뷰 지적 — 첫 바이트만 보면 `not json` 의 원인이
-     * 바뀌었다). 전체를 읽는 것은 모양이 틀린 본문뿐이다 — fschmtt 도 그 본문을 통째로 읽는다.
+     * 바뀌었다). get 이 전체를 읽는 것은 모양이 틀린 본문뿐이다 — fschmtt 도 그 본문을 통째로 읽는다.
+     *
+     * 목록 읽기는 원소도 본다(등록부 admin-list-element-shape-divergent): `[` 로 열린 JSON 텍스트의 원소가 하나라도 JSON 객체가
+     * 아니면(`null` · 수 · 문자열 · 참거짓 · 배열) 같은 거부다 — fschmtt 는 그것을 빈 표현으로 옮겼다(`listHoldsNonObject`). 그래서
+     * 목록은 본문을 늘 통째로 풀어 본다(fschmtt 도 한 번 더 푼다).
      */
     private static function refuseOtherShape(RequestInterface $request, ResponseInterface $response, ?string $shape): ResponseInterface
     {
@@ -255,11 +261,36 @@ final class AdminResponseBody
             return $response;
         }
         $body = $response->getBody();
-        if (self::opening($body) !== $shape && self::isJsonText($body)) {
-            throw new \UnexpectedValueException('admin response JSON top-level value is not the shape of the read');
+        $opening = self::opening($body);
+        if ($opening !== $shape ? self::isJsonText($body) : $shape === self::LIST && self::listHoldsNonObject($body)) {
+            throw new \UnexpectedValueException('admin response JSON value is not the shape of the read');
         }
 
         return $response;
+    }
+
+    /**
+     * `[` 로 열린 본문이 JSON 텍스트이고 그 원소 중 JSON 객체가 아닌 것이 있는가 — 객체를 `\stdClass` 로 푸는 `json_decode`(배열 원소
+     * `[]` 는 PHP 배열, 객체 원소 `{}` 는 `\stdClass` 라 둘이 갈린다; 연관 배열로 풀면 `{}` 와 `[]` 가 같은 `[]` 다), 깊이는 fschmtt 와
+     * 같은 512. JSON 텍스트가 아니면 거짓 — main 그대로 fschmtt 의 디코더가 그 오류를 낸다. 읽은 뒤 되감는다.
+     */
+    private static function listHoldsNonObject(StreamInterface $body): bool
+    {
+        $body->rewind();
+        $text = $body->getContents();
+        $body->rewind();
+        try {
+            $value = json_decode($text, false, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return false;
+        }
+        foreach (\is_array($value) ? $value : [] as $element) {
+            if (!$element instanceof \stdClass) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** 본문 전체가 JSON 텍스트인가 — fschmtt 가 푸는 깊이(512)로. 읽은 뒤 되감는다. */

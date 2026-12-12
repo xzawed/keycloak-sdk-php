@@ -159,7 +159,8 @@ final class ErrorTranslation
 
     /**
      * One facade read — `call()`, whose read GET is used only when its 2xx body's top-level JSON value has `$shape` (an
-     * array for a list read, an object for a get read — `AdminResponseBody::shaped`); any other is the `not json` error.
+     * array of JSON objects for a list read, an object for a get read — `AdminResponseBody::shaped`); any other is the
+     * `not json` error.
      *
      * fschmtt's version detection (`GET /admin/serverinfo`) runs on the first resource access, so `$detectVersion` (the
      * resource's `Keycloak::getVersion(...)`) runs first, outside the shaped scope: the version is then cached and `$fn`'s
