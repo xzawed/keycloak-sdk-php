@@ -192,7 +192,66 @@ final class KeycloakConfigTest extends TestCase
         'HTTP://kc.example.com:80/auth' => 'http://kc.example.com/auth/realms/r',
         'http://kc.example.com:8080/Auth' => 'http://kc.example.com:8080/Auth/realms/r',
     ];
+    /** 포트 글자 — 앞 0 은 길이와 무관하게 떼고 받는다(여덟 언어 실측과 같은 A/R · 정규형). */
+    private const SERVER_URL_PORT_ACCEPT = [
+        'http://kc:018090' => 'http://kc:18090',
+        'http://kc:0000080' => 'http://kc',
+        'https://kc:000443' => 'https://kc',
+        'http://kc:00000000000000000000080' => 'http://kc',
+        'http://kc:000000000000000000018090' => 'http://kc:18090',
+        'http://kc:065535' => 'http://kc:65535',
+        'http://[::1]:018090' => 'http://[::1]:18090',
+    ];
+    /** ASCII 숫자가 아니거나 1–65535 밖인 포트 글자 — 사유는 전부 `port out of range`. */
+    private const SERVER_URL_PORT_REFUSE = [
+        'http://kc:8a',
+        'http://kc:+80',
+        'http://kc:-80',
+        'http://kc:99999999999999999999',
+        'http://kc:0',
+        'http://kc:00',
+        'http://kc:65536',
+        'http://[::1]:8a',
+        "http://kc:\u{0668}\u{0660}",   // 아랍-인도 숫자 ٨٠
+        "http://kc:\u{FF18}\u{FF10}",   // 전각 숫자 ８０
+    ];
     private const SERVER_URL_ERROR_PREFIX = 'serverUrl must be an absolute http(s) URL: ';
+
+    /** @return iterable<string, array{string, string}> */
+    public static function portAcceptServerUrls(): iterable
+    {
+        foreach (self::SERVER_URL_PORT_ACCEPT as $url => $exposed) {
+            yield $url => [$url, $exposed];
+        }
+    }
+
+    #[DataProvider('portAcceptServerUrls')]
+    public function testConfigServerUrlPortTextZeroPaddedAccepted(string $url, string $exposed): void
+    {
+        self::assertSame($exposed, (new KeycloakConfig(serverUrl: $url, realm: 'r', clientId: 'c'))->serverUrl);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function portRefuseServerUrls(): iterable
+    {
+        foreach (self::SERVER_URL_PORT_REFUSE as $url) {
+            yield $url => [$url];
+        }
+    }
+
+    #[DataProvider('portRefuseServerUrls')]
+    public function testConfigServerUrlPortTextRefused(string $url): void
+    {
+        try {
+            $c = new KeycloakConfig(serverUrl: $url, realm: 'r', clientId: 'c');
+            self::fail('serverUrl must be refused, accepted as ' . $c->serverUrl);
+        } catch (KeycloakConfigError $e) {
+            // 정해진 문구 그대로 — 입력 조각이 끼어들 자리가 없다.
+            self::assertSame(self::SERVER_URL_ERROR_PREFIX . 'port out of range', $e->getMessage());
+            self::assertStringNotContainsString($url, $e->getMessage());
+            self::assertNull($e->getPrevious());
+        }
+    }
 
     public function testConfigServerUrlVectors(): void
     {
@@ -284,6 +343,19 @@ final class KeycloakConfigTest extends TestCase
         };
         self::assertSame($message('http://kc.example.com:0'), $message($url));
         self::assertSame(self::SERVER_URL_ERROR_PREFIX . 'port out of range', $message($url));
+    }
+
+    /** 포트 글자를 고쳐 Guzzle 에 넘기는 길이 닫히지 않은 괄호 · 콜론 둘을 받아 주지 않는다. */
+    public function testConfigServerUrlPortTextRewriteKeepsUnparseable(): void
+    {
+        foreach (['http://[::1', 'http://[::1:018090', 'http://kc:80:090', 'http://:080'] as $url) {
+            try {
+                $c = new KeycloakConfig(serverUrl: $url, realm: 'r', clientId: 'c');
+                self::fail($url . ' must be refused, accepted as ' . $c->serverUrl);
+            } catch (KeycloakConfigError $e) {
+                self::assertSame(self::SERVER_URL_ERROR_PREFIX . 'unparseable', $e->getMessage(), $url);
+            }
+        }
     }
 
     /** 공유 표 밖 — Guzzle Uri 가 받는 빈 괄호 host 도 host 가 없는 것이다. */

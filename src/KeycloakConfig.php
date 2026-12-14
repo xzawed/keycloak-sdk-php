@@ -134,8 +134,22 @@ final readonly class KeycloakConfig implements \JsonSerializable
         if (preg_match('~\Ahttps?://~i', $url) !== 1) {
             throw $refuse('scheme must be http or https');
         }
+        // 포트 글자는 직접 판정한다 — parse_url 은 5자 넘는 글자(`kc:018090`)를 거부하고 `kc:8a` 를 8 로 받는다.
+        // Guzzle 에는 그 자리만 바꿔 넘긴다(앞 0 뗀 값, 판정에서 떨어질 글자는 `1`) — 나머지 모양은 그대로 본다.
+        $portText = null;
+        $port = null;
+        $parsed = $url;
+        $span = self::portSpan($url);
+        if ($span !== null) {
+            [$at, $length] = $span;
+            $portText = substr($url, $at, $length);
+            $port = self::portValue($portText);
+            if ($portText !== '') {
+                $parsed = substr_replace($url, (string) ($port ?? 1), $at, $length);
+            }
+        }
         try {
-            $uri = new Uri($url);
+            $uri = new Uri($parsed);
         } catch (MalformedUriException) {
             throw $refuse('unparseable');
         }
@@ -143,12 +157,8 @@ final readonly class KeycloakConfig implements \JsonSerializable
         if (trim($uri->getHost(), '[]') === '') {
             throw $refuse('missing host');
         }
-        $port = $uri->getPort();
-        if ($port !== null && ($port < 1 || $port > 65535)) {
-            throw $refuse('port out of range');
-        }
-        // 빈 포트(`host:`)도 1–65535 밖이다 — Guzzle 은 그것을 "포트 없음"(null)으로 읽는다.
-        if (self::splitPort(self::hostPort($url))[1] === '') {
+        // 포트 글자는 ASCII 숫자 · 값 1–65535 만 — 빈 포트(`host:`)도 밖이다(Guzzle 은 그것을 "포트 없음"으로 읽는다).
+        if ($portText !== null && $port === null) {
             throw $refuse('port out of range');
         }
         if (str_contains($url, '?') || str_contains($url, '#')) {
@@ -179,13 +189,49 @@ final readonly class KeycloakConfig implements \JsonSerializable
         return [$scheme, substr($after, 0, $slash), substr($after, $slash)];
     }
 
-    /** The authority past any userinfo (`@`) — where the parser reads the host and port. */
-    private static function hostPort(string $url): string
+    /**
+     * Where the port text sits in the URL — [offset, length], or null without a `:` separator. The authority ends at the
+     * first `/`, `?` or `#`; the port follows the last `:` past any userinfo (`@`), or for an IPv6 literal the `:` right
+     * after `]`. An unclosed bracket or anything else after `]` gives null, so Guzzle sees the URL unchanged and refuses it.
+     *
+     * @return array{int, int}|null
+     */
+    private static function portSpan(string $url): ?array
     {
-        $authority = self::splitAuthority($url)[1];
+        $start = (int) strpos($url, '://') + 3;   // checkServerUrl 이 `https?://` 로 시작함을 이미 봤다
+        $authority = substr($url, $start, strcspn($url, '/?#', $start));
         $at = strrpos($authority, '@');
+        $hostStart = $at === false ? 0 : $at + 1;
+        $hostPort = substr($authority, $hostStart);
+        if (str_starts_with($hostPort, '[')) {
+            $close = strpos($hostPort, ']');
+            if ($close === false || ($hostPort[$close + 1] ?? '') !== ':') {
+                return null;
+            }
+            $colon = $close + 1;
+        } else {
+            $colon = strrpos($hostPort, ':');
+            if ($colon === false) {
+                return null;
+            }
+        }
 
-        return $at === false ? $authority : substr($authority, $at + 1);
+        return [$start + $hostStart + $colon + 1, strlen($hostPort) - $colon - 1];
+    }
+
+    /** ASCII digits only, of any length; the value with leading zeros dropped must be 1–65535 — else null. */
+    private static function portValue(string $text): ?int
+    {
+        if (preg_match('/\A[0-9]+\z/', $text) !== 1) {
+            return null;
+        }
+        $digits = ltrim($text, '0');
+        if (strlen($digits) > 5) {
+            return null;
+        }
+        $value = (int) $digits;
+
+        return $value >= 1 && $value <= 65535 ? $value : null;
     }
 
     /**
@@ -216,8 +262,8 @@ final readonly class KeycloakConfig implements \JsonSerializable
         [$scheme, $authority, $rest] = self::splitAuthority($url);
         $scheme = strtolower($scheme);
         [$host, $port] = self::splitPort($authority);
-        // 숫자가 아닌 포트 글자(`kc:8a` — parse_url 은 8 로 읽고 받는다)는 손대지 않는다: 이 계약 밖의 기존 동작이다.
-        if ($port !== null && preg_match('/\A[0-9]+\z/', $port) === 1) {
+        // checkServerUrl 이 포트 글자를 ASCII 숫자(값 1–65535)로만 남겼다 — 앞 0 · 스킴 기본 포트를 뗀다.
+        if ($port !== null) {
             $digits = ltrim($port, '0');
             $port = ($scheme === 'https' ? '443' : '80') === $digits ? null : $digits;
         }
