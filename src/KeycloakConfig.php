@@ -113,7 +113,8 @@ final readonly class KeycloakConfig implements \JsonSerializable
         if ($this->redirectUri !== null) {
             RedirectUri::check($this->redirectUri);
         }
-        $this->serverUrl = $strippedServerUrl;
+        // 정규형 — issuer · OIDC 엔드포인트 · JWKS · admin 기반 URL · admin 자기 그랜트가 전부 이 값에서 나온다.
+        $this->serverUrl = self::canonicalServerUrl($strippedServerUrl);
         $this->scopes = array_values($scopes);
         $this->signatureAlgorithms = array_values($signatureAlgorithms);
     }
@@ -146,9 +147,82 @@ final readonly class KeycloakConfig implements \JsonSerializable
         if ($port !== null && ($port < 1 || $port > 65535)) {
             throw $refuse('port out of range');
         }
+        // 빈 포트(`host:`)도 1–65535 밖이다 — Guzzle 은 그것을 "포트 없음"(null)으로 읽는다.
+        if (self::splitPort(self::hostPort($url))[1] === '') {
+            throw $refuse('port out of range');
+        }
         if (str_contains($url, '?') || str_contains($url, '#')) {
             throw $refuse('query or fragment not allowed');
         }
+        // userinfo 는 Keycloak 이 iss 에 쓰지 않는다 — 받으면 모든 토큰이 issuer 불일치로 거부된다.
+        if (str_contains(self::splitAuthority($url)[1], '@')) {
+            throw $refuse('userinfo not allowed');
+        }
+    }
+
+    /**
+     * `scheme://authority/rest` → [scheme, authority, rest] — the authority runs from after `://` to the first `/` (or
+     * the end). Plain string operations: a URL library's re-serialisation lowercases the host (Guzzle does).
+     *
+     * @return array{string, string, string}
+     */
+    private static function splitAuthority(string $url): array
+    {
+        $sep = (int) strpos($url, '://');   // checkServerUrl 이 `https?://` 로 시작함을 이미 봤다
+        $scheme = substr($url, 0, $sep);
+        $after = substr($url, $sep + 3);
+        $slash = strpos($after, '/');
+        if ($slash === false) {
+            return [$scheme, $after, ''];
+        }
+
+        return [$scheme, substr($after, 0, $slash), substr($after, $slash)];
+    }
+
+    /** The authority past any userinfo (`@`) — where the parser reads the host and port. */
+    private static function hostPort(string $url): string
+    {
+        $authority = self::splitAuthority($url)[1];
+        $at = strrpos($authority, '@');
+
+        return $at === false ? $authority : substr($authority, $at + 1);
+    }
+
+    /**
+     * host[:port] → [host, port text] — null without a separator, '' for `host:`. An IPv6 literal's port follows `]`
+     * (Guzzle already refused anything else there).
+     *
+     * @return array{string, string|null}
+     */
+    private static function splitPort(string $hostPort): array
+    {
+        if (str_starts_with($hostPort, '[')) {
+            $close = (int) strpos($hostPort, ']');   // Guzzle 이 닫히지 않은 괄호를 이미 거부했다
+            $tail = substr($hostPort, $close + 1);
+
+            return [substr($hostPort, 0, $close + 1), $tail === '' ? null : substr($tail, 1)];
+        }
+        $colon = strrpos($hostPort, ':');
+
+        return $colon === false ? [$hostPort, null] : [substr($hostPort, 0, $colon), substr($hostPort, $colon + 1)];
+    }
+
+    /**
+     * The canonical form of an already-checked serverUrl — what Keycloak writes in `iss`: scheme lowercased, host verbatim
+     * (case kept), the port without leading zeros and dropped when it is the scheme default, the path verbatim.
+     */
+    private static function canonicalServerUrl(string $url): string
+    {
+        [$scheme, $authority, $rest] = self::splitAuthority($url);
+        $scheme = strtolower($scheme);
+        [$host, $port] = self::splitPort($authority);
+        // 숫자가 아닌 포트 글자(`kc:8a` — parse_url 은 8 로 읽고 받는다)는 손대지 않는다: 이 계약 밖의 기존 동작이다.
+        if ($port !== null && preg_match('/\A[0-9]+\z/', $port) === 1) {
+            $digits = ltrim($port, '0');
+            $port = ($scheme === 'https' ? '443' : '80') === $digits ? null : $digits;
+        }
+
+        return $scheme . '://' . $host . ($port === null ? '' : ':' . $port) . $rest;
     }
 
     public function __toString(): string

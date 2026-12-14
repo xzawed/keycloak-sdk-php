@@ -269,11 +269,24 @@ final class AuthClient
         return new KeycloakTransportError(sprintf('introspection response exceeds %d bytes', TokenResponseCap::TOKEN_RESPONSE_MAX_BYTES));
     }
 
+    /**
+     * The end-session URL: `client_id`, then `id_token_hint` when the tokens hold a non-empty id_token, then
+     * `post_logout_redirect_uri` when the config has a non-empty `redirectUri` — nothing else, encoded per RFC 3986.
+     */
     public function logoutUrl(TokenSet $tokens): string
     {
-        $token = new AccessToken(['access_token' => $tokens->accessToken, 'id_token' => $tokens->idToken]);
+        // upstream `getLogoutUrl` 을 쓰지 않는다 — 그것은 인가 요청의 매개변수(state · scope · response_type · approval_prompt ·
+        // PKCE challenge)를 싣고 provider 의 state · PKCE verifier 를 갈아 끼웠다. Keycloak 26.6 은 그 state 를 로그아웃 뒤
+        // 리다이렉트에 되울렸다(`302 Location: …?state=…`). 엔드포인트는 `OidcEndpoints` 의 것이라 realm 조각도 같다.
+        $params = ['client_id' => $this->config->clientId];
+        if (\is_string($tokens->idToken) && $tokens->idToken !== '') {
+            $params['id_token_hint'] = $tokens->idToken;
+        }
+        if (\is_string($this->config->redirectUri) && $this->config->redirectUri !== '') {
+            $params['post_logout_redirect_uri'] = $this->config->redirectUri;
+        }
 
-        return $this->provider->getLogoutUrl(['access_token' => $token]);
+        return $this->endpoints->endSession() . '?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
     }
 
     public function logout(#[\SensitiveParameter] string $refreshToken): void

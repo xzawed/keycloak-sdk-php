@@ -6,8 +6,11 @@ namespace Xzawed\Keycloak\Tests\Unit;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Xzawed\Keycloak\Admin\AdminClient;
+use Xzawed\Keycloak\KeycloakClient;
 use Xzawed\Keycloak\KeycloakConfig;
 use Xzawed\Keycloak\Exception\KeycloakConfigError;
+use Xzawed\Keycloak\OidcEndpoints;
 
 final class KeycloakConfigTest extends TestCase
 {
@@ -136,8 +139,16 @@ final class KeycloakConfigTest extends TestCase
         self::assertSame(0, $c->clockSkew);
     }
 
-    // 아홉 언어 공유 벡터 — 표 하나에 둔다(REFUSE 16 · ACCEPT 8).
+    private const SERVER_URL_USERINFO = [
+        'http://user@kc.example.com',
+        'http://user:pw@kc.example.com:8080',
+        'http://@kc.example.com',
+    ];
+    private const SERVER_URL_EMPTY_PORT = ['http://kc.example.com:', 'http://[::1]:'];
+    // 아홉 언어 공유 벡터 — 표 하나에 둔다(REFUSE 16 + userinfo 3 + 빈 포트 2 · ACCEPT 7).
     private const SERVER_URL_REFUSE = [
+        ...self::SERVER_URL_USERINFO,
+        ...self::SERVER_URL_EMPTY_PORT,
         'kc.example.com',
         'kc.example:8080',
         'http://kc example.com',
@@ -155,15 +166,31 @@ final class KeycloakConfigTest extends TestCase
         'http://kc.example.com#f',
         'http://kc.example.com:0',
     ];
+    /** 받는 값 → 설정이 내놓는 serverUrl(후행 슬래시를 뗀 정규형 — 스킴 소문자). */
     private const SERVER_URL_ACCEPT = [
-        'http://keycloak_server:8080',
-        'https://kc.example.com/auth',
-        'http://127.0.0.1:8080',
-        'HTTP://kc.example.com',
-        'https://kc.example.com////',
-        'http://127.0.0.1:65535',
-        'http://[::1]:8080',
-        'http://user@kc.example.com',
+        'http://keycloak_server:8080' => 'http://keycloak_server:8080',
+        'https://kc.example.com/auth' => 'https://kc.example.com/auth',
+        'http://127.0.0.1:8080' => 'http://127.0.0.1:8080',
+        'HTTP://kc.example.com' => 'http://kc.example.com',
+        'https://kc.example.com////' => 'https://kc.example.com',
+        'http://127.0.0.1:65535' => 'http://127.0.0.1:65535',
+        'http://[::1]:8080' => 'http://[::1]:8080',
+    ];
+    /** Keycloak 26.6 의 iss 는 스킴 소문자 · 기본 포트 없이 · 앞 0 없이 쓰고 host 대소문자는 지킨다(실측). realm `r` 의 issuer. */
+    private const SERVER_URL_CANONICAL = [
+        'HTTP://kc.example.com' => 'http://kc.example.com/realms/r',
+        'Https://KC.example.com:443/auth/' => 'https://KC.example.com/auth/realms/r',
+        'http://kc.example.com:80' => 'http://kc.example.com/realms/r',
+        'https://kc.example.com:443' => 'https://kc.example.com/realms/r',
+        'http://kc.example.com:443' => 'http://kc.example.com:443/realms/r',
+        'https://kc.example.com:80' => 'https://kc.example.com:80/realms/r',
+        'http://kc.example.com:080' => 'http://kc.example.com/realms/r',
+        'http://kc.example.com:08080' => 'http://kc.example.com:8080/realms/r',
+        'http://KC.Example.COM:8080' => 'http://KC.Example.COM:8080/realms/r',
+        'http://[::1]:80' => 'http://[::1]/realms/r',
+        'http://[::1]:8080/' => 'http://[::1]:8080/realms/r',
+        'HTTP://kc.example.com:80/auth' => 'http://kc.example.com/auth/realms/r',
+        'http://kc.example.com:8080/Auth' => 'http://kc.example.com:8080/Auth/realms/r',
     ];
     private const SERVER_URL_ERROR_PREFIX = 'serverUrl must be an absolute http(s) URL: ';
 
@@ -179,10 +206,84 @@ final class KeycloakConfigTest extends TestCase
                 self::assertNull($e->getPrevious(), $url);
             }
         }
-        foreach (self::SERVER_URL_ACCEPT as $url) {
+        foreach (self::SERVER_URL_ACCEPT as $url => $exposed) {
             $c = new KeycloakConfig(serverUrl: $url, realm: 'r', clientId: 'c');
-            self::assertSame(rtrim($url, '/'), $c->serverUrl);
+            self::assertSame($exposed, $c->serverUrl);
         }
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function canonicalServerUrls(): iterable
+    {
+        foreach (self::SERVER_URL_CANONICAL as $url => $issuer) {
+            yield $url => [$url, $issuer];
+        }
+    }
+
+    #[DataProvider('canonicalServerUrls')]
+    public function testConfigServerUrlCanonicalIssuer(string $url, string $issuer): void
+    {
+        $e = new OidcEndpoints(new KeycloakConfig(serverUrl: $url, realm: 'r', clientId: 'c'));
+        self::assertSame($issuer, $e->issuer());
+        self::assertSame($issuer . '/protocol/openid-connect/token', $e->token());
+        self::assertSame($issuer . '/protocol/openid-connect/certs', $e->jwks());
+    }
+
+    public function testConfigServerUrlCanonicalTokenEndpointAdminBaseAndAuthorizationUrl(): void
+    {
+        $cfg = new KeycloakConfig(serverUrl: 'Https://KC.example.com:443/auth/', realm: 'r', clientId: 'c', clientSecret: 's');
+        self::assertSame('https://KC.example.com/auth', $cfg->serverUrl);
+        self::assertSame('https://KC.example.com/auth/realms/r/protocol/openid-connect/token', (new OidcEndpoints($cfg))->token());
+        // admin 기반 URL — fschmtt 가 부여 URL(`{base}/realms/{realm}/protocol/openid-connect/token`)과 REST 경로를 여기서 잇는다.
+        self::assertSame('https://KC.example.com/auth', (new AdminClient($cfg))->raw()->getBaseUrl());
+        // auth 레인 — league 프로바이더가 `authServerUrl` 로 조립하는 인가 URL.
+        $url = KeycloakClient::create($cfg)->auth()->createAuthorizationRequest('https://app/cb')->url;
+        self::assertStringStartsWith('https://KC.example.com/auth/realms/r/protocol/openid-connect/auth?', $url);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function userinfoServerUrls(): iterable
+    {
+        foreach (self::SERVER_URL_USERINFO as $url) {
+            yield $url => [$url];
+        }
+    }
+
+    #[DataProvider('userinfoServerUrls')]
+    public function testConfigServerUrlCanonicalUserinfoRefused(string $url): void
+    {
+        try {
+            (static fn (): KeycloakConfig => new KeycloakConfig(serverUrl: $url, realm: 'r', clientId: 'c'))();
+            self::fail('userinfo must be refused');
+        } catch (KeycloakConfigError $e) {
+            self::assertSame(self::SERVER_URL_ERROR_PREFIX . 'userinfo not allowed', $e->getMessage());
+            // 정해진 사유 낱말 `userinfo` 가 `user` 를 품으므로 그것을 뺀 나머지에서 입력 조각을 찾는다.
+            $rest = str_replace('userinfo', '', $e->getMessage());
+            self::assertStringNotContainsString('user', $rest);
+            self::assertStringNotContainsString('pw', $rest);
+        }
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function emptyPortServerUrls(): iterable
+    {
+        foreach (self::SERVER_URL_EMPTY_PORT as $url) {
+            yield $url => [$url];
+        }
+    }
+
+    #[DataProvider('emptyPortServerUrls')]
+    public function testConfigServerUrlCanonicalEmptyPortRefusedLikePortZero(string $url): void
+    {
+        $message = static function (string $u): string {
+            try {
+                return 'accepted as ' . (new KeycloakConfig(serverUrl: $u, realm: 'r', clientId: 'c'))->serverUrl;
+            } catch (KeycloakConfigError $e) {
+                return $e->getMessage();
+            }
+        };
+        self::assertSame($message('http://kc.example.com:0'), $message($url));
+        self::assertSame(self::SERVER_URL_ERROR_PREFIX . 'port out of range', $message($url));
     }
 
     /** 공유 표 밖 — Guzzle Uri 가 받는 빈 괄호 host 도 host 가 없는 것이다. */

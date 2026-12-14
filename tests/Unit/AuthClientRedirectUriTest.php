@@ -9,6 +9,7 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\HttpFactory;
 use GuzzleHttp\Psr7\Response;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
@@ -18,6 +19,7 @@ use Xzawed\Keycloak\Jwks\JwksStore;
 use Xzawed\Keycloak\JwtValidator;
 use Xzawed\Keycloak\KeycloakConfig;
 use Xzawed\Keycloak\OidcEndpoints;
+use Xzawed\Keycloak\Token\TokenSet;
 
 /**
  * 인가요청·토큰교환의 `redirect_uri`를 **호출당** 받는가 — 나머지 여덟 SDK와 동형.
@@ -62,6 +64,67 @@ final class AuthClientRedirectUriTest extends TestCase
         self::assertSame(self::CONFIG_URI, $this->bodyParam('redirect_uri'));
     }
 
+    // ── logoutUrl() 는 end-session 엔드포인트에 세 매개변수만 붙인다 — 예전에는 upstream `getLogoutUrl` 이 인가 요청의 매개변수
+    // (아무도 갖지 않는 state · scope · response_type · approval_prompt · PKCE challenge)를 실었고, Keycloak 26.6 은 그 state 를
+    // 로그아웃 뒤 리다이렉트에 되울렸다(`302 Location: …?state=…`). 순서와 RFC 3986 인코딩까지 고정한다. ──
+
+    private const END_SESSION = 'https://kc:8080/realms/it-realm/protocol/openid-connect/logout';
+
+    /** @return iterable<string, array{?string, ?string, string}> */
+    public static function logoutUrlAssembledRows(): iterable
+    {
+        // [config redirectUri, TokenSet idToken, 기대 쿼리]
+        yield 'id_token and redirect URI' => [self::CONFIG_URI, 'the-id-token', 'client_id=it-client&id_token_hint=the-id-token&post_logout_redirect_uri=https%3A%2F%2Fapp%2Fcb'];
+        yield 'neither — client_id alone' => [null, null, 'client_id=it-client'];
+        yield 'redirect URI, no id_token' => [self::CONFIG_URI, null, 'client_id=it-client&post_logout_redirect_uri=https%3A%2F%2Fapp%2Fcb'];
+        yield 'an empty id_token is unset' => [self::CONFIG_URI, '', 'client_id=it-client&post_logout_redirect_uri=https%3A%2F%2Fapp%2Fcb'];
+        yield 'id_token, no redirect URI' => [null, 'the-id-token', 'client_id=it-client&id_token_hint=the-id-token'];
+        // RFC 1738 꼴(PHP 기본)과 갈리는 둘 — 공백은 + 가 아니라 %20, `~` 는 %7E 가 아니라 그대로. 공백은 redirectUri 가 받지 않아 id_token 에 싣는다.
+        yield 'RFC 3986 encoding — %20 and a bare ~' => ['https://app/~cb', 'id tok~', 'client_id=it-client&id_token_hint=id%20tok~&post_logout_redirect_uri=https%3A%2F%2Fapp%2F~cb'];
+    }
+
+    /**
+     * ⚠️ 「redirectUri `''` 는 미설정」 칸은 여기서 만들 수 없다 — `KeycloakConfig` 가 `redirectUri: ''` 를 생성 때
+     * `RedirectUri::NOT_ABSOLUTE` 로 거부한다(그 클래스는 final readonly 다). `AuthClient` 의 `''` 가드는 방어선이다.
+     */
+    #[DataProvider('logoutUrlAssembledRows')]
+    public function testLogoutUrlAssembledFromTheEndSessionEndpointAlone(?string $redirectUri, ?string $idToken, string $query): void
+    {
+        $url = $this->auth($redirectUri)->logoutUrl(new TokenSet(accessToken: 'at', idToken: $idToken));
+
+        self::assertSame(self::END_SESSION . '?' . $query, $url);
+        $keys = array_map(static fn (string $pair): string => explode('=', $pair, 2)[0], explode('&', (string) parse_url($url, PHP_URL_QUERY)));
+        foreach (['state', 'scope', 'response_type', 'approval_prompt', 'code_challenge', 'code_challenge_method', 'redirect_uri'] as $authorizationParameter) {
+            self::assertNotContains($authorizationParameter, $keys, 'an authorization-request parameter on the logout URL');
+        }
+    }
+
+    /** 무작위가 없다 — 같은 토큰이면 같은 URL 이다(예전에는 부를 때마다 새 state · PKCE challenge 가 실렸다). */
+    public function testLogoutUrlAssembledIsDeterministic(): void
+    {
+        $auth = $this->auth();
+        $tokens = new TokenSet(accessToken: 'at', idToken: 'the-id-token');
+
+        self::assertSame($auth->logoutUrl($tokens), $auth->logoutUrl($tokens));
+    }
+
+    /**
+     * logoutUrl() 은 provider 를 건드리지 않는다 — 예전에는 upstream 이 PKCE verifier 를 새로 만들어 provider 에 남겼고,
+     * league 는 그것이 있으면 **모든** 그랜트에 `code_verifier` 를 싣는다(`AbstractProvider::getAccessToken`). 그래서 새 클라이언트의
+     * logoutUrl() 뒤 client_credentials 요청 본문에 아무도 만든 적 없는 verifier 가 실렸다 — SDK 밖에서 볼 수 있는 부작용이다.
+     */
+    public function testLogoutUrlAssembledLeavesNoPkceVerifierForTheNextGrant(): void
+    {
+        $auth = $this->auth();
+        self::assertStringStartsWith(self::END_SESSION . '?', $auth->logoutUrl(new TokenSet(accessToken: 'at', idToken: 'the-id-token')));
+        $auth->clientCredentialsToken();
+
+        self::assertInstanceOf(RequestInterface::class, $this->sent, '토큰 요청이 나가지 않았다');
+        parse_str((string) $this->sent->getBody(), $params);
+        self::assertSame('client_credentials', $params['grant_type'] ?? null);
+        self::assertArrayNotHasKey('code_verifier', $params, 'logoutUrl() left a PKCE verifier in the provider');
+    }
+
     private function queryParam(string $url, string $name): string
     {
         $qs = parse_url($url, PHP_URL_QUERY);
@@ -88,14 +151,14 @@ final class AuthClientRedirectUriTest extends TestCase
      * 라 by-ref로도 `ArrayObject`로도 phpstan(level max + strict)을 통과시키기 어렵다.
      * 요청을 그대로 잡는 핸들러가 타입이 정확하고 읽기도 쉽다.
      */
-    private function auth(): AuthClient
+    private function auth(?string $redirectUri = self::CONFIG_URI): AuthClient
     {
         $cfg = new KeycloakConfig(
             serverUrl: 'https://kc:8080',
             realm: 'it-realm',
             clientId: 'it-client',
             clientSecret: 's',
-            redirectUri: self::CONFIG_URI,
+            redirectUri: $redirectUri,
         );
         $endpoints = new OidcEndpoints($cfg);
         $capture = function (RequestInterface $request): object {
