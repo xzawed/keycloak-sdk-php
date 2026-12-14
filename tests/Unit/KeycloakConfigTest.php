@@ -136,6 +136,63 @@ final class KeycloakConfigTest extends TestCase
         self::assertSame(0, $c->clockSkew);
     }
 
+    // 아홉 언어 공유 벡터 — 표 하나에 둔다(REFUSE 16 · ACCEPT 8).
+    private const SERVER_URL_REFUSE = [
+        'kc.example.com',
+        'kc.example:8080',
+        'http://kc example.com',
+        'ftp://kc.example.com',
+        'http:foo',
+        '/relative',
+        'http://',
+        'http://[::1',
+        'http://127.0.0.1:65536',
+        'http://:8080',
+        ' http://kc.example.com',
+        'http://kc.example.com ',
+        "http://kc.exa\tmple.com",
+        'http://kc.example.com/?x=1',
+        'http://kc.example.com#f',
+        'http://kc.example.com:0',
+    ];
+    private const SERVER_URL_ACCEPT = [
+        'http://keycloak_server:8080',
+        'https://kc.example.com/auth',
+        'http://127.0.0.1:8080',
+        'HTTP://kc.example.com',
+        'https://kc.example.com////',
+        'http://127.0.0.1:65535',
+        'http://[::1]:8080',
+        'http://user@kc.example.com',
+    ];
+    private const SERVER_URL_ERROR_PREFIX = 'serverUrl must be an absolute http(s) URL: ';
+
+    public function testConfigServerUrlVectors(): void
+    {
+        foreach (self::SERVER_URL_REFUSE as $url) {
+            try {
+                (static fn (): KeycloakConfig => new KeycloakConfig(serverUrl: $url, realm: 'r', clientId: 'c'))();
+                self::fail('serverUrl must be refused: ' . json_encode($url, JSON_THROW_ON_ERROR));
+            } catch (KeycloakConfigError $e) {
+                self::assertStringStartsWith(self::SERVER_URL_ERROR_PREFIX, $e->getMessage(), $url);
+                self::assertStringNotContainsString($url, $e->getMessage());
+                self::assertNull($e->getPrevious(), $url);
+            }
+        }
+        foreach (self::SERVER_URL_ACCEPT as $url) {
+            $c = new KeycloakConfig(serverUrl: $url, realm: 'r', clientId: 'c');
+            self::assertSame(rtrim($url, '/'), $c->serverUrl);
+        }
+    }
+
+    /** 공유 표 밖 — Guzzle Uri 가 받는 빈 괄호 host 도 host 가 없는 것이다. */
+    public function testConfigServerUrlEmptyBracketedHostRefused(): void
+    {
+        $this->expectException(KeycloakConfigError::class);
+        $this->expectExceptionMessageMatches('/\AserverUrl must be an absolute http\(s\) URL: missing host\z/');
+        (static fn (): KeycloakConfig => new KeycloakConfig(serverUrl: 'http://[]:8080', realm: 'r', clientId: 'c'))();
+    }
+
     /** @return iterable<string, array{string}> */
     public static function dotSegmentRealms(): iterable
     {

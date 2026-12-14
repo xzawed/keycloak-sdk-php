@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Xzawed\Keycloak;
 
+use GuzzleHttp\Psr7\Exception\MalformedUriException;
+use GuzzleHttp\Psr7\Uri;
 use Xzawed\Keycloak\Exception\KeycloakConfigError;
 use Xzawed\Keycloak\Internal\RedirectUri;
 
@@ -30,6 +32,8 @@ final readonly class KeycloakConfig implements \JsonSerializable
      * directly (not through the facade) got 60, not the 30 the docs state.
      */
     public const DEFAULT_JWKS_MIN_REFETCH_SECONDS = 30;
+
+    private const SERVER_URL_ERROR_PREFIX = 'serverUrl must be an absolute http(s) URL: ';
 
     public string $serverUrl;
 
@@ -72,6 +76,9 @@ final readonly class KeycloakConfig implements \JsonSerializable
         if (trim($serverUrl) === '') {
             throw new KeycloakConfigError('serverUrl is required');
         }
+        // 후행 슬래시 제거(엔드포인트 조립 규약) — 검사는 뗀 값으로, 공백 · 제어 문자 규칙만 받은 그대로 본다.
+        $strippedServerUrl = rtrim($serverUrl, '/');
+        self::checkServerUrl($serverUrl, $strippedServerUrl);
         if (trim($this->realm) === '') {
             throw new KeycloakConfigError('realm is required');
         }
@@ -106,10 +113,42 @@ final readonly class KeycloakConfig implements \JsonSerializable
         if ($this->redirectUri !== null) {
             RedirectUri::check($this->redirectUri);
         }
-        // 후행 슬래시 제거(엔드포인트 조립 규약)
-        $this->serverUrl = rtrim($serverUrl, '/');
+        $this->serverUrl = $strippedServerUrl;
         $this->scopes = array_values($scopes);
         $this->signatureAlgorithms = array_values($signatureAlgorithms);
+    }
+
+    /**
+     * A broken serverUrl is a config error at construction, not a transport error on the first call. The parser is
+     * Guzzle's `Uri` — the one the SDK's HTTP stack reads the URL with (`parse_url` alone reads `http://[::1` as host
+     * `[:`, port 1). The message carries only a short reason: Guzzle's messages quote the input, so the cause is dropped.
+     */
+    private static function checkServerUrl(string $input, string $url): void
+    {
+        $refuse = static fn (string $reason): KeycloakConfigError
+            => new KeycloakConfigError(self::SERVER_URL_ERROR_PREFIX . $reason);
+        if (preg_match('/[\x00-\x20\x7F]/', $input) === 1) {
+            throw $refuse('contains whitespace or control characters');
+        }
+        if (preg_match('~\Ahttps?://~i', $url) !== 1) {
+            throw $refuse('scheme must be http or https');
+        }
+        try {
+            $uri = new Uri($url);
+        } catch (MalformedUriException) {
+            throw $refuse('unparseable');
+        }
+        // Guzzle 은 `http://[]` 를 host `[]` 로 받는다 — 괄호 안이 비면 host 가 없는 것이다.
+        if (trim($uri->getHost(), '[]') === '') {
+            throw $refuse('missing host');
+        }
+        $port = $uri->getPort();
+        if ($port !== null && ($port < 1 || $port > 65535)) {
+            throw $refuse('port out of range');
+        }
+        if (str_contains($url, '?') || str_contains($url, '#')) {
+            throw $refuse('query or fragment not allowed');
+        }
     }
 
     public function __toString(): string

@@ -64,7 +64,9 @@ final class JwtValidator
      */
     public function validate(#[\SensitiveParameter] string $jwt): ValidatedToken
     {
-        $validated = $this->verify($jwt, $this->config->expectedAudience ?? $this->config->clientId);
+        // 정확히 "" 는 미설정과 같다(아홉 언어 계약) — 공백만인 값은 그대로 쓴다.
+        $audience = $this->config->expectedAudience;
+        $validated = $this->verify($jwt, $audience === null || $audience === '' ? $this->config->clientId : $audience);
         // 토큰 종류 — Keycloak 자신의 허용 목록(validateIdToken() 은 "ID" 하나만 받는다). 다섯 종류는 이름을 단 문구로 — 값을
         // 인용해도 된다, 다섯 상수 중 하나다(대소문자까지 정확히 견준다). 그 밖(없음 · 문자열 아님 · 다른 값)은 typ 를 싣지 않는
         // 상수 문구로 — 다섯 밖의 typ 는 토큰을 만든 쪽이 고른 값이다. 이 거부 목록만 있던 동안 typ 가 없는 realm 서명 토큰

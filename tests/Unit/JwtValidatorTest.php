@@ -211,6 +211,18 @@ final class JwtValidatorTest extends TestCase
         $this->validator('my-api')->validate($this->sign($this->goodClaims()));
     }
 
+    public function testExpectedAudienceEmptyMeansUnset(): void
+    {
+        // 정확히 "" 는 미설정과 같다(아홉 언어 계약) — clientId를 담은 aud는 통과, 담지 않은 aud는 거부.
+        $vt = $this->validator('')->validate($this->sign($this->goodClaims()));
+        self::assertContains('it-client', $vt->audience);
+
+        $c = $this->goodClaims();
+        $c['aud'] = ['my-api'];
+        $this->expectException(TokenValidationError::class);
+        $this->validator('')->validate($this->sign($c));
+    }
+
     // ── validateIdToken — id_token 의 aud 는 client id 다(OIDC Core §2·§3.1.3.7). expectedAudience 는 보지 않는다 ──
 
     public function testValidateIdTokenChecksTheClientIdNotTheExpectedAudience(): void
