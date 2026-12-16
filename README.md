@@ -42,7 +42,7 @@ Users, clients, realms, roles and groups behind one facade, and `raw()` hands yo
 <td width="50%" valign="top">
 
 **🧯 Failures you can catch**<br>
-One `KeycloakException` hierarchy. Secrets and tokens are masked in strings, JSON and dumps; TLS verification is on and timeouts are always set.
+One `KeycloakException` hierarchy. Secrets and tokens are masked in strings, JSON and dumps; TLS verification is on, and the clients the SDK builds have timeouts set.
 
 </td>
 </tr>
@@ -231,19 +231,23 @@ Five resources, five operations each. Methods take the library's representation 
 
 | Argument | Default | What it does |
 |---|---|---|
-| `serverUrl` · `realm` · `clientId` | required | Where Keycloak is, and which client the SDK acts as |
+| `serverUrl` | required | Absolute `http` or `https` URL with a host. No userinfo, query, fragment, space, or control character, and no empty or out-of-range port — `KeycloakConfigError`, and the message does not quote the URL (`serverUrl must be an absolute http(s) URL: …`). Trailing slashes are stripped. The stored value is the form Keycloak writes in `iss`: scheme lowercased, host unchanged, a path kept as written, port without leading zeros, and omitted when it is the scheme's default (`80` for `http`, `443` for `https`) |
+| `realm` | required | Exactly `.` or `..` throws `KeycloakConfigError` (`realm cannot be "." or ".."`). Any other name becomes the issuer segment as UTF-8: `A-Za-z0-9-._~'` stay as written, every other byte is an uppercase `%XX`, and a name that is already percent-encoded is encoded again |
+| `clientId` | required | The client the SDK acts as |
 | `clientSecret` | `null` | Needed for client credentials and for `admin()`. Masked in `__toString()`, `json_encode()` and dumps |
 | `scopes` | `['openid']` | The scopes of the authorization request |
-| `connectTimeout` · `readTimeout` | built in, in seconds | Both are always applied; you cannot turn timeouts off. A value `<= 0` or not finite throws `KeycloakConfigError` |
+| `connectTimeout` · `readTimeout` | `5` and `10` seconds | Finite and greater than `0`, or `KeycloakConfigError`. `KeycloakClient::create()` and the admin facade set both on the Guzzle clients they build. A client you pass to `AuthClient`, or into an admin resource with `withHttpClient`, keeps its own timeouts |
 | `redirectUri` | `null` | The callback URL `createAuthorizationRequest()` sends when the call passes none. Validated when the config is built |
 | `signatureAlgorithms` | `['RS256']` | The JWT signature algorithms that validation accepts — set `ES256` / `PS256` if your realm signs with them. An `HS*` algorithm is refused even when listed: the keys come from the JWKS, which holds public keys only |
 | `clockSkew` | `30` | Seconds of clock skew allowed on time claims; a negative value throws `KeycloakConfigError` |
 | `jwksMinRefetchSeconds` | `30` | Minimum seconds between JWKS refetches caused by an unknown key id |
 | `expectedAudience` | `null` (= `clientId`) | The value an access token's `aud` must contain. An `id_token` is always checked against `clientId` |
 
+Issuer, token, authorization, introspection, end-session and JWKS URLs are assembled from the stored `serverUrl` and that realm segment; the admin API's base URL is the stored `serverUrl`. `.well-known/openid-configuration` is not fetched, so a discovery document cannot rename an endpoint.
+
 ## Security defaults
 
-<img src="https://raw.githubusercontent.com/xzawed/KeyCloakSDK/main/docs/assets/readme/php/security.svg" alt="What validate() does to a token, in order: refuse an oversized token, refuse one without exactly two dots, gate the header algorithm against the pinned list, look the key up in the JWKS cache — keys expire, refetches are rate-limited and failures back off — verify the signature, then check the claims: exact iss, aud containment, exp required, bounded clock skew, typ Bearer or DPoP. Only then does it return a ValidatedToken. Alongside: secrets are masked, TLS verification and timeouts are always on, redirects are not followed, response bodies are size-capped, and an expired key set is never used." width="100%">
+<img src="https://raw.githubusercontent.com/xzawed/KeyCloakSDK/main/docs/assets/readme/php/security.svg" alt="What validate() does to a token, in order: refuse an oversized token, refuse one without exactly two dots, gate the header algorithm against the pinned list, look the key up in the JWKS cache — keys expire, refetches are rate-limited and failures back off — verify the signature, then check the claims: exact iss, aud containment, exp required, bounded clock skew, typ Bearer or DPoP. Only then does it return a ValidatedToken. Alongside: secrets are masked, TLS verification is on, the clients the SDK builds have timeouts set, redirects are not followed, response bodies are size-capped, and an expired key set is never used." width="100%">
 
 | Default | In short |
 |---|---|
@@ -253,7 +257,7 @@ Five resources, five operations each. Methods take the library's representation 
 | **Bounded token input** | An oversized or malformed token is refused before the SDK splits it, decodes it or makes a JWKS request |
 | **DoS-safe JWKS** | Keys expire, refetches are rate-limited, failures back off and fail fast — forged key ids cannot make the SDK flood the IdP with requests |
 | **Replay protection** | Every authorization request carries a nonce, and `exchangeCode()` checks it when you pass it back |
-| **Secret handling** | Secrets, tokens and the PKCE verifier are masked; TLS verification is on; timeouts are always applied |
+| **Secret handling** | Secrets, tokens and the PKCE verifier are masked; TLS verification is on; the clients the SDK builds have connect and read timeouts set |
 | **No redirects** | The HTTP clients the SDK builds do not follow redirects, so a 307/308 cannot resend a secret to another origin |
 
 <details>
@@ -265,7 +269,7 @@ Five resources, five operations each. Methods take the library's representation 
 - **Bounded token input** — `validate()` and `validateIdToken()` reject a token longer than `JwtValidator::JWT_MAX_BYTES` with `TokenValidationError` before splitting or decoding it (and without a JWKS request), and a token without exactly two dots before splitting it. Verification has to decode the header and payload before it can check the signature. Without that bound, an attacker-chosen token made the validator allocate up to about 167 bytes per input byte, and a 768 KiB token ended the request with a fatal out-of-memory error under PHP's default `memory_limit`. PHP2Shell (see [Requirements](https://github.com/xzawed/KeyCloakSDK/blob/main/php/README.md#requirements)) can turn that kind of attacker-reachable fatal error into code execution on an unpatched runtime.
 - **DoS-safe JWKS** — a fetched key set is used for 300 seconds. The first validation after that fetches it again, and if that fetch fails the validation fails (`KeycloakTransportError`): keys older than 300 seconds are never used, even during an IdP outage. Within those 300 seconds, only an unknown key ID (key rotation) triggers a refetch — a bad signature never does — and refetches are rate-limited by `jwksMinRefetchSeconds:` (default 30s). So, **once the key set has been fetched**, no number of forged random `kid`s can make the SDK send more than one JWKS request per interval on top of that 300-second refetch. A *failed* fetch is bounded separately: consecutive failures back off exponentially (0.2s, doubling, capped at 5s, with jitter), and inside that window the SDK **fails fast without contacting the IdP**. So a cold cache during an IdP outage no longer turns every validation into a request (measured: 20 attempts → 1 request, down from 20). ⚠️ The SDK never sleeps — it returns the error immediately, so you decide how to pace retries. ⚠️ Like the refetch rate limit itself, this state is per-instance: under classic PHP-FPM a fresh store is built per request, so the bound holds within one request.
 - **OIDC nonce / `id_token` replay protection** — `createAuthorizationRequest()` always issues a cryptographic nonce, puts it on the authorization URL, and returns it in `AuthorizationRequest::$nonce`. Pass that value as the optional third argument to `exchangeCode()`, and the SDK runs `validateIdToken()` (above) before comparing the nonce claim. If you omit the nonce, that check is skipped, as in seven other languages; the Node SDK instead fails the exchange when the id_token carries a nonce.
-- **Secret handling** — `KeycloakConfig`, `TokenSet` and `AuthorizationRequest` mask secrets, tokens and the PKCE verifier fully (`***`, no prefix) in both `__toString()` and `json_encode()` (all three implement `JsonSerializable`); TLS verification is on by default and both connect and read timeouts are always applied.
+- **Secret handling** — `KeycloakConfig`, `TokenSet` and `AuthorizationRequest` mask secrets, tokens and the PKCE verifier fully (`***`, no prefix) in both `__toString()` and `json_encode()` (all three implement `JsonSerializable`). TLS verification is on by default. `KeycloakClient::create()` and the admin facade set both connect and read timeouts on the clients they build. A Guzzle client you pass in is used as-is, so its own timeouts apply.
 - **No redirects** — the Guzzle clients the SDK builds through `KeycloakClient::create()` do not follow redirects (`allow_redirects` is off). A Guzzle client you pass to the `AuthClient` constructor is used as-is. So is the HTTP client inside a fschmtt `Keycloak` that you build and pass to an admin resource constructor; Guzzle's default follows up to 5. With such a client, a 307 or 308 to another origin re-sends the request body — the `client_secret` of the token grants and logout (with the code and PKCE verifier or the refresh token), the introspected token, or, through `UsersResource`, the user representation. Build the client with `['allow_redirects' => false]`.
 
 </details>
