@@ -15,7 +15,7 @@ use PHPUnit\Framework\TestCase;
  * - `ext-curl` — 없으면 Guzzle 이 PHP 스트림 래퍼(`StreamHandler`)로 떨어지고, 그 래퍼는 응답 헤더 한 줄을 길이 제한 없이 읽는다
  *   (실측: 16 MiB 한 줄을 이행 · 피크 +57 MB, curl 은 같은 줄을 `cURL error 100` 으로 거부). Composer 는 설치 때만 묻는다 —
  *   런타임 점검(`platform-check` 기본값)은 PHP 판뿐이라 `TokenResponseCapTest` 의 stream 칸은 남는다.
- * - `guzzlehttp/guzzle` — 7.15.2 아래에 GHSA-v5mv-p594-2x33(high)·GHSA-f7vp-7xgx-4w4r 가 걸린다(`composer audit` 의 출처).
+ * - `guzzlehttp/guzzle` — 7.19.1 아래에 GHSA-jxpx-53gf-mvvw(high — CLI 앱 서버에서 `Proxy` 요청 헤더를 HTTP 프록시로 쓴다)가 걸린다(`composer audit` 의 출처).
  * - `guzzlehttp/psr7` — 2.12.3 아래에 GHSA-c2w2-prh8-qm98 이 걸리고, 2.11 아래의 `copyToStream` 은 Content-Length 를 아는
  *   본문에서 싱크의 짧은 쓰기를 무시해 스트림 처리기가 상한에서 멈추지 못한다(`AdminResponseBody` docblock).
  */
@@ -26,7 +26,7 @@ final class ComposerRequirementsTest extends TestCase
     {
         return [
             'ext-curl' => ['ext-curl', '*'],
-            'guzzlehttp/guzzle' => ['guzzlehttp/guzzle', '^7.17.4'],
+            'guzzlehttp/guzzle' => ['guzzlehttp/guzzle', '^7.19.1'],
             'guzzlehttp/psr7' => ['guzzlehttp/psr7', '^2.12.3'],
         ];
     }
