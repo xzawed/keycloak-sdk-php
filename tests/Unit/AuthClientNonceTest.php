@@ -285,10 +285,10 @@ final class AuthClientNonceTest extends TestCase
     {
         // [바꿀 클레임(null 은 제거 · exp 는 지금부터의 초), 서명 방식, 넘기는 nonce, 거부 메시지]
         $invalid = 'authorization code exchange failed: invalid id_token: ';
-        yield 'a foreign issuer' => [['iss' => 'https://evil/realms/it-realm'], 'rs256', 'server-nonce', $invalid . 'issuer mismatch: https://evil/realms/it-realm'];
+        yield 'a foreign issuer' => [['iss' => 'https://evil/realms/it-realm'], 'rs256', 'server-nonce', $invalid . 'issuer mismatch'];
         yield 'expired beyond the skew' => [['exp' => -60], 'rs256', 'server-nonce', $invalid . 'token verification failed: Expired token'];
         yield 'no exp' => [['exp' => null], 'rs256', 'server-nonce', $invalid . 'exp claim is required'];
-        yield 'an algorithm outside the pin' => [[], 'hs256', 'server-nonce', $invalid . 'algorithm not allowed: HS256'];
+        yield 'an algorithm outside the pin' => [[], 'hs256', 'server-nonce', $invalid . 'algorithm not allowed'];
         yield 'a key outside the JWKS' => [[], 'foreign-key', 'server-nonce', $invalid . 'token verification failed: Signature verification failed'];
         yield 'another nonce' => [[], 'rs256', 'attacker-nonce', 'authorization code exchange failed: unexpected nonce'];
     }
@@ -480,7 +480,7 @@ final class AuthClientNonceTest extends TestCase
             self::fail('an unresolved kid inside the refetch window must be refused');
         } catch (TokenValidationError $limited) {
         }
-        self::assertSame('unknown kid "rotated-b" (refetch rate-limited)', $limited->getMessage());
+        self::assertSame('unknown kid (refetch rate-limited)', $limited->getMessage());
         self::assertSame(2, $hits->n, 'validateIdToken() must see the refetch validate() already spent');
     }
 
@@ -532,14 +532,14 @@ final class AuthClientNonceTest extends TestCase
             self::fail('an unresolved kid must be refused');
         } catch (TokenValidationError $unknown) {
         }
-        self::assertSame('unknown kid "rotated-a"', $unknown->getMessage());
+        self::assertSame('unknown kid', $unknown->getMessage());
         self::assertSame(2, $hits->n, 'the first unresolved kid spends the refetch');
         try {
             $auth->exchangeCode('code', 'verifier', 'server-nonce');   // 토큰 응답 둘째 — kid 가 rotated-b 인 id_token
             self::fail('an unresolved kid inside the refetch window must be refused');
         } catch (KeycloakAuthError $limited) {
         }
-        self::assertSame('authorization code exchange failed: invalid id_token: unknown kid "rotated-b" (refetch rate-limited)', $limited->getMessage());
+        self::assertSame('authorization code exchange failed: invalid id_token: unknown kid (refetch rate-limited)', $limited->getMessage());
         self::assertSame(2, $hits->n, 'the exchange must see the refetch validate() already spent');
 
         // 대조군: 저장소를 하나 더 만들면 같은 http 위에서 이 카운터가 그것을 센다 — 위의 1·2 는 공허하지 않다.

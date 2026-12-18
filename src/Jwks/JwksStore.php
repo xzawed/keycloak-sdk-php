@@ -84,7 +84,7 @@ final class JwksStore
      * @throws TokenValidationError  kid unresolved (even after a refetch)
      * @throws KeycloakTransportError network error
      */
-    public function getKeyByKid(string $kid): array
+    public function getKeyByKid(#[\SensitiveParameter] string $kid): array
     {
         $fetchedAt = $this->fetchedAt;
         if ($fetchedAt === null || ($this->clock)() - $fetchedAt >= self::JWKS_MAX_AGE_SECONDS) {
@@ -97,7 +97,8 @@ final class JwksStore
         // 미해결 kid → 조건부 재조회(rate-limit)
         $now = \time();
         if ($this->lastRefetchAt !== null && ($now - $this->lastRefetchAt) < $this->minRefetchIntervalSeconds) {
-            throw new TokenValidationError(sprintf('unknown kid "%s" (refetch rate-limited)', $kid));
+            // ⚠️ kid 는 검증 중인 토큰이 고른 값이다 — 인용하지 않는다(TokenValueEchoTest · rust/src/jwks.rs 와 같은 문구).
+            throw new TokenValidationError('unknown kid (refetch rate-limited)');
         }
         // 재조회 *결정 시점*에 stamp — fetch가 실패(IdP 장애)해도 게이트가 소모되도록 한다.
         // stamp-after-fetch면 실패한 fetch가 lastRefetchAt을 갱신하지 못해, 위조 kid 스팸이
@@ -107,7 +108,7 @@ final class JwksStore
         if (isset($this->keys[$kid])) {
             return $this->keys[$kid];
         }
-        throw new TokenValidationError(sprintf('unknown kid "%s"', $kid));
+        throw new TokenValidationError('unknown kid');
     }
 
     /**

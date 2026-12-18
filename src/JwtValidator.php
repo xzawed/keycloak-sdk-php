@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Xzawed\Keycloak;
 
+use Firebase\JWT\BeforeValidException;
 use Firebase\JWT\JWK;
 use Firebase\JWT\JWT as FbJwt;
 use Xzawed\Keycloak\Exception\KeycloakConfigError;
@@ -145,8 +146,9 @@ final class JwtValidator
         // decode 는 이미 키를 받으므로 키를 고르기 전의 사전 게이트로 쓸 수 없다(JwtHeadersOutParamTest).
         $header = $this->decodeHeader($jwt);
         $alg = isset($header['alg']) && is_string($header['alg']) ? $header['alg'] : null;
+        // ⚠️ 거부한 alg 는 토큰이 고른 값이라 인용하지 않는다(TokenValueEchoTest). 아래 HS 분기의 alg 는 설정 목록 안의 값이다.
         if ($alg === null || !in_array($alg, $this->config->signatureAlgorithms, true)) {
-            throw new TokenValidationError(sprintf('algorithm not allowed: %s', $alg ?? '(none)'));
+            throw new TokenValidationError('algorithm not allowed');
         }
         // ⚠️ HS(대칭) 서명은 설정이 허용해도 검증하지 않는다 — 이 SDK 의 키는 JWKS(공개 문서)뿐이라 HMAC 비밀이 될 수 있는 것은
         // 공개된 값뿐이다. php-jwt 는 JWK 에 alg 가 없으면 아래에서 넘기는 기본값(토큰의 alg)을 쓰고 EC 는 PEM 문자열 · OKP 는 x 의
@@ -176,6 +178,9 @@ final class JwtValidator
                 $payload = FbJwt::decode($jwt, $key);
             } catch (TokenValidationError $e) {
                 throw $e; // 우리 자신의 예외 — 재래핑하지 않는다.
+            } catch (BeforeValidException $e) {
+                // ⚠️ firebase 메시지 중 이것만 토큰의 값(nbf·iat 를 날짜로)을 인용한다 — 메시지도 원인도 싣지 않는다(TokenValueEchoTest).
+                throw new TokenValidationError('token verification failed: token not yet valid');
             } catch (\Throwable $e) {
                 // firebase SignatureInvalidException/ExpiredException/BeforeValidException(모두
                 // \UnexpectedValueException 상속) + SPL 예외(미지원 alg·손상된 JWKS 키 등) +
@@ -183,7 +188,8 @@ final class JwtValidator
                 // string 아닌 값을 넘길 때) 전부 여기로 수렴 — \Throwable 전체를 잡아야
                 // "validate()를 벗어나는 firebase/SPL/Error 예외는 없다" 경계 불변식이 유지된다.
                 // ⚠️ 원본을 달지 않는다 — 그 트레이스의 `JWT::decode(<원문 JWT>, …)` 인자가 토큰 전체다(실측:
-                // 위조 서명 id_token 이 exchangeCode 오류의 var_dump 에 그대로 찍혔다). firebase 메시지는 입력을 인용하지 않는다.
+                // 위조 서명 id_token 이 exchangeCode 오류의 var_dump 에 그대로 찍혔다). firebase 메시지는 입력을 인용하지 않는다
+                // (BeforeValidException 만 예외 — 바로 위에서 거른다).
                 throw new TokenValidationError('token verification failed: ' . $e->getMessage(), previous: SanitizedCause::of($e));
             }
         } finally {
@@ -197,7 +203,7 @@ final class JwtValidator
         }
         $iss = isset($claims['iss']) ? self::toStr($claims['iss']) : '';
         if ($iss !== $this->endpoints->issuer()) {
-            throw new TokenValidationError(sprintf('issuer mismatch: %s', $iss));
+            throw new TokenValidationError('issuer mismatch');   // iss 는 토큰의 값 — 인용하지 않는다
         }
         $aud = $this->normalizeAudience($claims['aud'] ?? null);
         if (!in_array($expectedAud, $aud, true)) {

@@ -74,8 +74,8 @@ final class JwksStoreTest extends TestCase
         $store->getKeyByKid('k1');            // fetch #1
         // ⚠️ 프로브의 결과도 단언한다 — 세는 것만 보면 창 안의 kid 가 아무 키나 받아도(kid 혼동) 2 는 그대로다
         // (실측: 그 변이에 이 파일은 초록이었다 · probes-that-discard-the-result).
-        self::assertSame('unknown kid "k2"', self::refusal(TokenValidationError::class, $store, 'k2'));   // refetch #2
-        self::assertSame('unknown kid "k3" (refetch rate-limited)', self::refusal(TokenValidationError::class, $store, 'k3'));
+        self::assertSame('unknown kid', self::refusal(TokenValidationError::class, $store, 'k2'));   // refetch #2
+        self::assertSame('unknown kid (refetch rate-limited)', self::refusal(TokenValidationError::class, $store, 'k3'));
         self::assertSame(2, $calls);          // 위조 kid 스팸이 IdP를 때리지 않음
     }
 
@@ -487,7 +487,7 @@ final class JwksStoreTest extends TestCase
         // 않던 동안 실패한 재조회를 「unknown kid」로 보고하는 변이에 단위 스위트 1082 개가 전부 초록이었다(실측).
         self::assertSame('JWKS fetch failed', self::refusal(KeycloakTransportError::class, $store, 'forged-1'));
         // forged-2: 창 내 → rate-limited여야 한다(재조회 #3 없음). stamp-after-fetch면 재조회한다.
-        self::assertSame('unknown kid "forged-2" (refetch rate-limited)', self::refusal(TokenValidationError::class, $store, 'forged-2'));
+        self::assertSame('unknown kid (refetch rate-limited)', self::refusal(TokenValidationError::class, $store, 'forged-2'));
         self::assertSame(2, $calls, '실패한 fetch도 게이트를 소모 — forged-2는 재조회 없이 rate-limited');
     }
 

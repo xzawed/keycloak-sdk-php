@@ -270,8 +270,8 @@ final class JwtValidatorTest extends TestCase
         yield 'a foreign issuer' => [['iss' => 'http://evil/realms/it-realm'], 'rs256', 'test-kid', 'issuer mismatch'];
         yield 'expired beyond the skew' => [['exp' => -60], 'rs256', 'test-kid', 'token verification failed: Expired token'];
         yield 'no exp' => [['exp' => null], 'rs256', 'test-kid', 'exp claim is required'];
-        yield 'alg none' => [[], 'none', 'test-kid', 'algorithm not allowed: none'];
-        yield 'HS256 forged with the RSA public key' => [[], 'hs256-public-key', 'test-kid', 'algorithm not allowed: HS256'];
+        yield 'alg none' => [[], 'none', 'test-kid', 'algorithm not allowed'];
+        yield 'HS256 forged with the RSA public key' => [[], 'hs256-public-key', 'test-kid', 'algorithm not allowed'];
         yield 'no kid' => [[], 'rs256', null, 'missing kid'];
         yield 'a key outside the JWKS' => [[], 'foreign-key', 'test-kid', 'token verification failed: Signature verification failed'];
     }

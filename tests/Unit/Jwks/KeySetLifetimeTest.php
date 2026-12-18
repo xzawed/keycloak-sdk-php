@@ -156,7 +156,7 @@ final class KeySetLifetimeTest extends TestCase
         self::assertSame('u-k1', $v->validate($this->token('k1'))->subject); // t0 — 두 키
         $idp->kids = ['k2']; // IdP 가 k1 을 거뒀다
         $this->now += 301;
-        $this->assertRejected($v, 'k1', TokenValidationError::class, 'unknown kid "k1"');
+        $this->assertRejected($v, 'k1', TokenValidationError::class, 'unknown kid');
         self::assertSame('u-k2', $v->validate($this->token('k2'))->subject);
     }
 
