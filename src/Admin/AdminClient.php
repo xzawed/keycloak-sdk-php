@@ -12,6 +12,7 @@ use GuzzleHttp\HandlerStack;
 use Psr\Http\Message\RequestInterface;
 use Xzawed\Keycloak\Http\HttpOptions;
 use Xzawed\Keycloak\Internal\AdminResponseBody;
+use Xzawed\Keycloak\Internal\AdminTokenStorage;
 use Xzawed\Keycloak\Internal\BearerToken;
 use Xzawed\Keycloak\Internal\RealmSegment;
 use Xzawed\Keycloak\Internal\TokenResponseCap;
@@ -26,6 +27,8 @@ final class AdminClient
 {
     private readonly Keycloak $kc;
     private readonly string $realm;
+    /** The admin token cache fschmtt uses — held here too so the dump guards (`FacadeDumpTest`) walk it. */
+    private readonly AdminTokenStorage $tokens;
 
     public function __construct(KeycloakConfig $config)
     {
@@ -41,11 +44,15 @@ final class AdminClient
         $stack->push(BearerToken::grantMiddleware(self::isTokenGrant(...)), 'bearer_grammar');
         $stack->push(TokenResponseCap::middleware(self::isTokenGrant(...), 'admin token response'), 'token_response_cap');
         $stack->push(AdminResponseBody::middleware(self::isTokenGrant(...)), 'admin_response_body');
+        // 파사드 요청이 401 을 받으면 그것이 보낸 토큰을 캐시에서 버린다(`AdminTokenStorage`) — 다음 파사드 호출이 새로 부여받는다.
+        $this->tokens = new AdminTokenStorage();
+        $stack->push($this->tokens->middleware(self::isTokenGrant(...)), 'admin_token_invalidation');
         $guzzle = new GuzzleClient(['handler' => $stack] + HttpOptions::guzzle($config));
         // fschmtt 은 부여 URL 을 `{base}/realms/{realm}/protocol/openid-connect/token` 으로 날것 그대로 잇는다 — 그래서 auth 레인의
         // issuer 조각을 넘긴다(그 토큰 URL 과 같다). 전에는 realm `%2e%2e` 를 Guzzle 이 점 조각으로 풀어 `/protocol/...` 로 접었다(404).
         $this->kc = ErrorTranslation::call(fn (): Keycloak => (new Builder())
             ->withBaseUrl($config->serverUrl)
+            ->withTokenStorage($this->tokens)
             ->withGrantType(GrantType::clientCredentials(
                 clientId: $config->clientId,
                 clientSecret: $config->clientSecret,

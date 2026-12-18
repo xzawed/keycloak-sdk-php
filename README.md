@@ -221,6 +221,7 @@ Five resources, five operations each. Methods take the library's representation 
 | `groups()` | `create(Group)` | `get($id)` | `all()` | `update($id, Group)` | `delete($id)` |
 
 - **`create` and `update` return `void`**, as in the other language SDKs. To find a new user's id, call `users()->findIdByUsername()`. Clients and realms are created with `import()`, which returns the stored representation.
+- **`users()->search()` matches `username` as a substring** unless the criteria set `exact`. `users()->findByUsername($username)` returns the one user with exactly that username, or `null`. If Keycloak returns two, it throws `KeycloakConflictError` (409) instead of picking one.
 - **`roles()->update()` takes the current name first** — `update('reporting', new Role(name: 'analytics'))` renames a role.
 - **Each id or name is sent as a single path segment.** `get`, `update` and `delete` refuse `.` and `..` before any request (`KeycloakTransportError`). For any other value, they percent-encode every byte outside the RFC 3986 unreserved set.
 - **Need something else?** `admin()->raw()` returns the underlying `Fschmtt\Keycloak\Keycloak` client. The [Admin capability matrix](https://github.com/xzawed/KeyCloakSDK/blob/main/docs/reference/admin-capability.md#admin-capability-matrix) shows what each language's facade covers.

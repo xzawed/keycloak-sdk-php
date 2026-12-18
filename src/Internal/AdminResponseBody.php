@@ -79,9 +79,6 @@ final class AdminResponseBody
     /** 지금 도는 파사드 호출의 수 — `facadeCall()` 이 세고, 미들웨어가 요청을 보낼 때 읽는다(클래스 docblock). */
     private static int $facadeCalls = 0;
 
-    /** 지금 도는 파사드 읽기의 모양(`LIST` · `OBJECT`) — `shaped()` 가 세우고, 미들웨어가 요청을 보낼 때 읽는다. */
-    private static ?string $shape = null;
-
     /**
      * Runs one admin facade call — a 3xx answer to any request it sends is refused (class docblock).
      *
@@ -102,16 +99,28 @@ final class AdminResponseBody
         }
     }
 
+    /** Is a facade call running — the count `facadeCall()` keeps (process-wide — class docblock). `AdminTokenStorage` reads it. */
+    public static function inFacadeCall(): bool
+    {
+        return self::$facadeCalls > 0;
+    }
+
     /**
      * Runs the GET of one facade read inside a facade call — the 2xx body of a GET it sends is passed on to fschmtt only
      * when its top-level JSON value has `$shape`, every element a JSON object for `LIST` (`refuseOtherShape`). fschmtt maps
      * any JSON value into a representation or collection (a string read as a get → an empty User · an object read as a list
      * → a collection of empty Users · a `null` element → an empty User),
-     * so the shape is judged here, on the body before fschmtt decodes it. Keycloak 26.6 answers the ten facade reads
+     * so the shape is judged here, on the body before fschmtt decodes it. Keycloak 26.6 answers the eleven facade reads
      * with an array (list) or an object (get).
      *
      * ⚠️ Only the read's own GET may run inside — not fschmtt's version detection (`GET /admin/serverinfo`, an object
-     * whatever the read), which `Admin\ErrorTranslation::read` runs first. The same process-wide caveat as `facadeCall()`.
+     * whatever the read), which `Admin\ErrorTranslation::read` runs first.
+     *
+     * The shape is not process-wide state: it travels on this call's own stack — the read runs inside `listRead()` or
+     * `objectRead()`, and the middleware, which Guzzle runs synchronously inside the `request()` that sends the GET, takes
+     * the innermost of those frames (`shapeOfThisCall`). So reads interleaved in one process (coroutines — PHP Fibers,
+     * whose stacks are their own) each keep their own shape (`AdminReadShapeInterleavingTest`); a static used to hand one
+     * read the other's shape, and its `finally` then left the other with none.
      *
      * @template T
      * @param self::LIST|self::OBJECT $shape
@@ -120,13 +129,52 @@ final class AdminResponseBody
      */
     public static function shaped(string $shape, #[\SensitiveParameter] callable $fn): mixed
     {
-        $outer = self::$shape;
-        self::$shape = $shape;
-        try {
-            return $fn();
-        } finally {
-            self::$shape = $outer;
+        return $shape === self::LIST ? self::listRead($fn) : self::objectRead($fn);
+    }
+
+    /**
+     * The frame that carries `LIST` — its name is what `shapeOfThisCall` looks for (do not rename or inline it).
+     *
+     * @template T
+     * @param callable():T $fn
+     * @return T
+     */
+    private static function listRead(#[\SensitiveParameter] callable $fn): mixed
+    {
+        return $fn();
+    }
+
+    /**
+     * The frame that carries `OBJECT` — its name is what `shapeOfThisCall` looks for (do not rename or inline it).
+     *
+     * @template T
+     * @param callable():T $fn
+     * @return T
+     */
+    private static function objectRead(#[\SensitiveParameter] callable $fn): mixed
+    {
+        return $fn();
+    }
+
+    /**
+     * 이 요청을 보내는 호출의 읽기 모양 — 호출 스택에서 가장 안쪽의 `listRead` · `objectRead` 프레임(없으면 null). 인자는 읽지 않는다
+     * (`DEBUG_BACKTRACE_IGNORE_ARGS` — 프레임 이름이 모양이다). 파이버 안에서는 그 파이버의 스택만 보인다 — 다른 코루틴의 읽기가 섞이지 않는다.
+     */
+    private static function shapeOfThisCall(): ?string
+    {
+        foreach (debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+            if (($frame['class'] ?? null) !== self::class) {
+                continue;
+            }
+            if ($frame['function'] === 'listRead') {
+                return self::LIST;
+            }
+            if ($frame['function'] === 'objectRead') {
+                return self::OBJECT;
+            }
         }
+
+        return null;
     }
 
     /**
@@ -142,7 +190,7 @@ final class AdminResponseBody
                 return self::promise($handler($request, $options));
             }
             $facade = self::$facadeCalls > 0;   // 파사드 호출이 보내는 요청 — 그 답의 3xx 를 거부한다(클래스 docblock)
-            $shape = $facade ? self::$shape : null;   // 파사드 읽기의 GET — 그 2xx 본문의 최상위 모양(`shaped()`)
+            $shape = $facade ? self::shapeOfThisCall() : null;   // 파사드 읽기의 GET — 그 2xx 본문의 최상위 모양(`shaped()`)
             $direct = !self::mayUseProxy($options);   // 프록시가 끼어들 수 있으면 머리에서 끊지 않는다 — 클래스 docblock
             $head = null;     // 최종 응답의 머리
             $error = false;   // 300 이상 — 본문을 상한에서 자른다

@@ -42,10 +42,10 @@ use Xzawed\Keycloak\KeycloakConfig;
  * control. A 204 holds no content (RFC 9110 §15.3.5), so a facade read answered 204 is that same error, with or without a
  * Content-Type.
  *
- * Batch w adds the top-level shape, on every one of the ten facade reads (`reads()` — a guard below keeps it complete): a
+ * Batch w adds the top-level shape, on every one of the eleven facade reads (`reads()` — a guard below keeps it complete): a
  * list read uses an `application/json` body only when its top-level value is a JSON array, a get read only when it is a
  * JSON object. Any other top-level value (`null` included) is the same `not json` error, compared with the control on the
- * same read (class, message, code, admin status). Keycloak 26.6 answers all ten with that shape; fschmtt maps any value
+ * same read (class, message, code, admin status). Keycloak 26.6 answers all eleven with that shape; fschmtt maps any value
  * into a representation or collection (a string read as a get → an empty User · an object read as a list → a collection of
  * empty Users). A body that is no JSON text — the control `not json` itself — still reaches fschmtt's decoder, as on main.
  *
@@ -151,8 +151,9 @@ final class AdminRestCharsetTest extends TestCase
     }
 
     /**
-     * Batch w — the ten facade reads, named as the facade names them: read → [admin path, list?, the call — it returns
-     * [items read, the (first) item's id]].
+     * Batch w — the eleven facade reads, named as the facade names them: read → [admin path, list?, the call — it returns
+     * [items read, the (first) item's id]]. `users.findByUsername` reads the users list; two answers are its conflict, so
+     * the used cells holding two elements skip it (`elementUsedRows`).
      *
      * @return array<string, array{string, bool, \Closure(AdminClient): array{int, ?string}}>
      */
@@ -161,6 +162,11 @@ final class AdminRestCharsetTest extends TestCase
         return [
             'users.search' => ['/admin/realms/r/users', true, static fn (AdminClient $a): array => self::listed($a->users()->search())],
             'users.get' => ['/admin/realms/r/users/u1', false, static fn (AdminClient $a): array => [1, self::idOf($a->users()->get('u1'))]],
+            'users.findByUsername' => ['/admin/realms/r/users', true, static function (AdminClient $a): array {
+                $user = $a->users()->findByUsername('u1');
+
+                return [$user === null ? 0 : 1, self::idOf($user)];
+            }],
             'clients.all' => ['/admin/realms/r/clients', true, static fn (AdminClient $a): array => self::listed($a->clients()->all())],
             'clients.get' => ['/admin/realms/r/clients/c1', false, static fn (AdminClient $a): array => [1, self::idOf($a->clients()->get('c1'))]],
             'realms.all' => ['/admin/realms', true, static fn (AdminClient $a): array => self::listed($a->realms()->all())],
@@ -423,7 +429,11 @@ final class AdminRestCharsetTest extends TestCase
     /** @return array<string, array{string, string}> */
     public static function elementUsedRows(): array
     {
-        return self::listRows(array_keys(self::elementUsedCells()));
+        // `users.findByUsername` takes one user at most — two are its conflict (`UsersFindByUsernameTest`), not a list it reads.
+        return array_filter(
+            self::listRows(array_keys(self::elementUsedCells())),
+            static fn (array $row): bool => $row[0] !== 'users.findByUsername' || self::elementUsedCells()[$row[1]][1][0] < 2,
+        );
     }
 
     /** @return array<string, array{string, string}> read, cell — every read with every cell of its kind */
@@ -615,7 +625,7 @@ final class AdminRestCharsetTest extends TestCase
         sort($table);
 
         self::assertSame($found, $table);
-        self::assertCount(10, $table);
+        self::assertCount(11, $table);
     }
 
     /**

@@ -8,6 +8,7 @@ use Fschmtt\Keycloak\Keycloak;
 use Fschmtt\Keycloak\Http\Criteria;
 use Fschmtt\Keycloak\Representation\User;
 use Fschmtt\Keycloak\Collection\UserCollection;
+use Xzawed\Keycloak\Exception\KeycloakConflictError;
 use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\EncodableBody;
 use Xzawed\Keycloak\Internal\PathSegment;
@@ -74,7 +75,13 @@ final class UsersResource
         ErrorTranslation::call(fn () => $this->kc->users()->update($this->segment, $id, $user));
     }
 
-    /** ⚠️ The search criteria go into the query — just as the cause copy strips the URL's query, they are hidden from a failure error's trace arguments too (findIdByUsername as well). */
+    /**
+     * ⚠️ Keycloak matches `username` (and `search`) as a **substring** unless the criteria set `exact` — `username: 'al'`
+     * finds `alice` too. For one user by exact username use {@see self::findByUsername()}.
+     *
+     * ⚠️ The search criteria go into the query — just as the cause copy strips the URL's query, they are hidden from a
+     * failure error's trace arguments too (findIdByUsername and findByUsername as well).
+     */
     public function search(#[\SensitiveParameter] ?Criteria $criteria = null): UserCollection
     {
         return ErrorTranslation::read(AdminResponseBody::LIST, $this->kc->getVersion(...), fn (): UserCollection => $this->kc->users()->search($this->segment, $criteria));
@@ -84,6 +91,22 @@ final class UsersResource
     {
         $id = PathSegment::of($userId);
         ErrorTranslation::call(fn () => $this->kc->users()->delete($this->segment, $id));
+    }
+
+    /**
+     * One user by **exact** username — `null` when there is none. It sends `exact=true&first=0&max=2&username=<u>`:
+     * Keycloak keeps usernames unique within a realm, so an exact answer holds 0 or 1. It asks for 2, not 1, so that a
+     * broken uniqueness is told apart from a truncated page: two answers throw `KeycloakConflictError` (409) rather than
+     * picking the first. Errors are translated as `search()`'s are.
+     */
+    public function findByUsername(#[\SensitiveParameter] string $username): ?User
+    {
+        $found = $this->search(new Criteria(['exact' => true, 'first' => 0, 'max' => 2, 'username' => $username]));
+        if ($found->count() > 1) {
+            throw new KeycloakConflictError('admin request failed: more than one user has that exact username', 409);
+        }
+
+        return $found->first();
     }
 
     /** Convenience: looks up a created user's id by username (needed because create is void). */

@@ -106,7 +106,13 @@ final class FacadeDumpTest extends TestCase
      *
      * @var array<string, string>
      */
-    private const EMPTY_SECRET_EXEMPT = [];
+    private const EMPTY_SECRET_EXEMPT = [
+        \Xzawed\Keycloak\Internal\AdminTokenStorage::class . '.accessToken' => 'fschmtt 의 admin 토큰 부여만 채운다 — 뿌리는 admin 요청을 '
+            . '내지 않는다(네트워크 없음). 채운 저장소의 덤프가 토큰을 찍지 않음은 '
+            . 'AdminUnauthorizedInvalidationTest::testTheTokenStorageDumpPrintsNoToken 이 잰다.',
+        \Xzawed\Keycloak\Internal\AdminTokenStorage::class . '.refreshToken' => 'accessToken 과 같은 이유(client_credentials 부여는 대개 '
+            . 'refresh token 을 주지 않는다).',
+    ];
 
     /** @return array<string, string> `knownLeaks()` 와 같은 이유로 접근자를 거친다. */
     private static function emptySecretExempt(): array

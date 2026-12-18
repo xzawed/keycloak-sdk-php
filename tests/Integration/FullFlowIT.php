@@ -259,6 +259,9 @@ final class FullFlowIT extends TestCase
         $alice = $found->first();
         self::assertInstanceOf(User::class, $alice);
         self::assertSame('alice', $alice->getUsername());
+        // The exact lookup on a real server, under the same least-privilege account: the name finds alice, a prefix none.
+        self::assertSame($alice->getId(), $admin->users()->findByUsername('alice')?->getId());
+        self::assertNull($admin->users()->findByUsername('alic'));
     }
 
     public function testRawEscapeHatch(): void
