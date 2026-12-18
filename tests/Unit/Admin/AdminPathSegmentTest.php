@@ -29,8 +29,8 @@ use Xzawed\Keycloak\KeycloakConfig;
  * 비교는 서버가 받은 **요청 줄의 대상 그대로**다(`Fixtures/admin-body-server.php` 의 `target` — 풀지도 정규화하지도 않는다). 풀어서
  * 비교하면 바로 이 결함이 숨는다. 실제 Guzzle 스택(curl 과 스트림 처리기 둘 다)이 원시 소켓 서버에 보낸다.
  *
- * 칸마다 새 클라이언트다. 거부 칸은 차가운 클라이언트라 무엇이든 나갔으면(토큰 · serverinfo 포함) 보인다. 인코딩 칸은 토큰과
- * 버전(`GET /admin/serverinfo`)을 먼저 받아 두고 기록을 비운다 — 그 호출이 낸 요청만 센다(정확히 하나).
+ * 칸마다 새 클라이언트다. 거부 칸은 차가운 클라이언트라 무엇이든 나갔으면(토큰 포함) 보인다. 인코딩 칸은 토큰을 먼저 받아
+ * 두고(`warm`) 기록을 비운다 — 그 호출이 낸 요청만 센다(정확히 하나).
  */
 final class AdminPathSegmentTest extends TestCase
 {
@@ -205,6 +205,19 @@ final class AdminPathSegmentTest extends TestCase
             usleep(20_000);
         }
         self::fail('SETTLE 의 기록이 10 초 안에 오지 않았다');
+    }
+
+    /**
+     * 토큰을 미리 받아 둔다 — 없는 사용자 하나를 읽고(가짜 서버는 404) 그 실패는 버린다. 버전은 설정이 정해 주므로(`adminServerVersion`)
+     * fschmtt 는 serverinfo 를 부르지 않고, 그래서 `getVersion()` 은 더는 토큰을 받지 않는다.
+     */
+    private static function warm(\Fschmtt\Keycloak\Keycloak $kc): void
+    {
+        try {
+            $kc->users()->get('r', 'warm-up');
+        } catch (\Throwable) {
+            // 404 — 토큰은 받았다
+        }
     }
 
     private static function config(): KeycloakConfig
@@ -414,7 +427,7 @@ final class AdminPathSegmentTest extends TestCase
         $target = $prefix . self::ENCODED[$value];
         $this->useTransport($transport);
         $admin = new AdminClient(self::config());
-        $admin->raw()->getVersion();   // 토큰과 버전을 지금 받는다 — 아래 기록은 그 호출의 요청만 담는다
+        self::warm($admin->raw());   // 토큰을 지금 받는다 — 아래 기록은 그 호출의 요청만 담는다
         self::route(["$verb $target" => self::answer($verb, $prefix)]);
 
         $outcome = self::outcome(static fn () => $call($admin, $value));
@@ -437,7 +450,7 @@ final class AdminPathSegmentTest extends TestCase
         $target = $prefix . $segment;
         $this->useTransport($transport);
         $kc = (new AdminClient(self::config()))->raw();
-        $kc->getVersion();
+        self::warm($kc);
         self::route(["$verb $target" => self::answer($verb, $prefix)]);
 
         $outcome = self::outcome(match ($verb) {
@@ -532,7 +545,7 @@ final class AdminPathSegmentTest extends TestCase
         [, $call, $post, $prefix, $answer] = self::imports()[$name];
         $segment = rawurlencode($value);
         $admin = new AdminClient(self::config());
-        $admin->raw()->getVersion();
+        self::warm($admin->raw());
         self::route(["POST $post" => ['status' => 201], "GET $prefix$segment" => ['head' => $answer]]);
 
         $outcome = self::outcome(static fn () => $call($admin, $value));

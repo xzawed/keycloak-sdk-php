@@ -242,6 +242,7 @@ Five resources, five operations each. Methods take the library's representation 
 | `clockSkew` | `30` | Seconds of clock skew allowed on time claims; a negative value throws `KeycloakConfigError` |
 | `jwksMinRefetchSeconds` | `30` | Minimum seconds between JWKS refetches caused by an unknown key id |
 | `expectedAudience` | `null` (= `clientId`) | The value an access token's `aud` must contain. An `id_token` is always checked against `clientId` |
+| `adminServerVersion` | `'26.6.0'` | The Keycloak version (`x.y.z`) the admin facade tells its underlying client, so it never calls `GET /admin/serverinfo` — which Keycloak 26.4+ answers without the version for an account lacking `manage-realm` |
 
 Issuer, token, authorization, introspection, end-session and JWKS URLs are assembled from the stored `serverUrl` and that realm segment; the admin API's base URL is the stored `serverUrl`. `.well-known/openid-configuration` is not fetched, so a discovery document cannot rename an endpoint.
 

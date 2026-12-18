@@ -527,7 +527,7 @@ final class OAuthErrorCodeEchoTest extends TestCase
                     $wrong[] = "$label: $got ≠ $expected";
                 }
                 $admin = \count(array_filter(self::requestPaths(), static fn (string $p): bool => str_starts_with($p, '/admin/')));
-                if ($admin !== ($status === 200 && $lane === 'admin' ? 2 : 0)) {
+                if ($admin !== ($status === 200 && $lane === 'admin' ? 1 : 0)) {   // the read alone — the version is configured, so no serverinfo
                     $wrong[] = "$label: $admin admin requests";
                 }
                 // Nothing was cached — the same provider and the same facade ask the IdP again, and use what a 200 gives.

@@ -24,7 +24,7 @@ use Xzawed\Keycloak\KeycloakConfig;
  * 이면 실패) 같은 칸이 본다.
  *
  * 서버는 경로를 가린다(`"strict": true` — 토큰도 적은 그 경로에만 답한다). 비교는 서버가 받은 **요청 줄의 대상 그대로**다. 칸마다
- * 차가운 클라이언트라 부여 · serverinfo · 그 호출이 차례대로 정확히 하나씩 보인다. 실제 Guzzle 스택(curl 과 스트림 처리기 둘 다)이다.
+ * 차가운 클라이언트라 부여 · 그 호출이 차례대로 정확히 하나씩 보인다(버전은 설정이 정해 serverinfo 는 없다). 실제 Guzzle 스택(curl 과 스트림 처리기 둘 다)이다.
  */
 final class AdminSelfGrantRealmTest extends TestCase
 {
@@ -257,7 +257,7 @@ final class AdminSelfGrantRealmTest extends TestCase
         $sent = self::received();
 
         self::assertSame(
-            ['outcome' => 'ok', 'sent' => ["POST $grant", 'GET /admin/serverinfo', "$verb $target"]],
+            ['outcome' => 'ok', 'sent' => ["POST $grant", "$verb $target"]],
             ['outcome' => $outcome, 'sent' => $sent],
             "realm '$realm' · $name",
         );

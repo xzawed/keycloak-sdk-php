@@ -52,6 +52,9 @@ final class AdminClient
                 realm: RealmSegment::of($config->realm),
             ))
             ->withHttpClient($guzzle)
+            // 버전을 정해 주면 fschmtt 는 `GET /admin/serverinfo` 로 감지하지 않는다 — Keycloak 26.4+ 는 manage-realm 이 없는 계정에
+            // 그 응답의 `systemInfo` 를 숨겨, 감지가 실패하면 최소 권한 계정의 admin 호출이 전부 실패했다(`AdminServerVersionTest`).
+            ->withVersion($config->adminServerVersion)
             ->build());
     }
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Xzawed\Keycloak\Tests\Integration;
 
+use Fschmtt\Keycloak\Http\Criteria;
 use Fschmtt\Keycloak\Representation\Client as ClientRepresentation;
 use Fschmtt\Keycloak\Representation\Group;
 use Fschmtt\Keycloak\Representation\Realm;
@@ -239,6 +240,25 @@ final class FullFlowIT extends TestCase
         $after = $client->admin();
         self::assertNotSame($before, $after);
         self::assertSame('it-realm', $after->realms()->get('it-realm')->getRealm());
+    }
+
+    public function testLeastPrivilegeServiceAccountUsesTheAdminFacade(): void
+    {
+        // manage-users · view-users · query-users 만 가진 서비스 계정. Keycloak 26.4+ 의 serverinfo 는 이 계정에 systemInfo 를
+        // 숨긴다 — 파사드가 버전을 감지하던 때는 아래 호출이 VersionDetectionException 으로 실패했다(설정 adminServerVersion).
+        $admin = KeycloakClient::create(new KeycloakConfig(
+            serverUrl: self::$baseUrl,
+            realm: 'it-realm',
+            clientId: 'it-least-privilege',
+            clientSecret: 'it-least-privilege-secret',
+        ))->admin();
+
+        $found = $admin->users()->search(new Criteria(['username' => 'alice', 'exact' => 'true']));
+
+        self::assertCount(1, $found);
+        $alice = $found->first();
+        self::assertInstanceOf(User::class, $alice);
+        self::assertSame('alice', $alice->getUsername());
     }
 
     public function testRawEscapeHatch(): void

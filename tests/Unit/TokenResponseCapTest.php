@@ -414,7 +414,7 @@ final class TokenResponseCapTest extends TestCase
         }
         match ($lane) {
             'introspect', 'logout' => self::assertTrue($result),
-            'admin' => self::assertSame(['/admin/serverinfo', '/admin/realms/r/users'], self::adminRequests()),
+            'admin' => self::assertSame(['/admin/realms/r/users'], self::adminRequests()),
             default => self::assertSame(self::LARGEST_BEARER, $result),
         };
         if ($lane === 'admin') {
@@ -530,9 +530,8 @@ final class TokenResponseCapTest extends TestCase
      * 응답을 받아들였다). 메시지는 상한 문구뿐이고(토큰·시크릿 없음) 응답과 원인을 달지 않는다 — 받은 본문은 토큰을 담는다. 같은 본문을
      * 파사드로 부르면 오늘의 `KeycloakTransportError`(원인 없음)다. 어느 길이든 admin REST 요청은 나가지 않는다.
      *
-     * ⚠️ fschmtt 0.44 부터 raw() 의 이 실패는 fschmtt 자신의 `VersionDetectionException` 이 감싼다 — 첫 자원 접근이 버전을 묻고
-     * (`GET /admin/serverinfo`, 토큰 부여가 거기서 난다) 그 안의 실패를 전부 감싸 원인으로 단다(`Keycloak::fetchVersion`). 하위
-     * 라이브러리의 계약이라 SDK 가 raw() 에서 바꾸지 않는다 — 사슬은 여전히 하위 라이브러리 클래스뿐이고 Guzzle 예외는 그 원인이다.
+     * ⚠️ 버전은 설정이 정해 준다(`adminServerVersion`) — fschmtt 는 `GET /admin/serverinfo` 로 감지하지 않으므로, 감지가 실패를 감싸던
+     * `VersionDetectionException` 도 없다. raw() 에 닿는 것은 Guzzle 예외 그 자체다.
      */
     #[DataProvider('overCapAdminTokenBodies')]
     public function testAdminRawGetsLowerLibraryErrorsWhileTheFacadeKeepsItsError(int $size, string $framing, int $status, string $transport): void
@@ -544,9 +543,10 @@ final class TokenResponseCapTest extends TestCase
         self::serve('token', $spec);
         $raw = KeycloakClient::create($cfg)->admin()->raw();
         $outer = self::thrown(static fn (): int => count($raw->users()->all('r')));
-        self::assertInstanceOf(VersionDetectionException::class, $outer, 'raw(): ' . ($outer === null ? 'success' : $outer::class . ': ' . $outer->getMessage()));
-        $e = $outer->getPrevious();
-        self::assertInstanceOf(GuzzleException::class, $e, 'raw() 원인: ' . ($e === null ? 'null' : $e::class . ': ' . $e->getMessage()));
+        self::assertInstanceOf(\Throwable::class, $outer, 'raw(): success');
+        self::assertNotInstanceOf(VersionDetectionException::class, $outer, 'raw(): 버전 감지는 없다');
+        $e = $outer;
+        self::assertInstanceOf(GuzzleException::class, $e, 'raw(): ' . $e::class . ': ' . $e->getMessage());
         self::assertInstanceOf(RequestException::class, $e);
         self::assertStringStartsWith('GuzzleHttp\\Exception\\', $e::class, 'raw() 가 내보내는 것은 하위 라이브러리의 클래스다');
         self::assertSame('admin token response exceeds 1048576 bytes', $e->getMessage());

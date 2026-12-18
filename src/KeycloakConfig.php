@@ -33,6 +33,9 @@ final readonly class KeycloakConfig implements \JsonSerializable
      */
     public const DEFAULT_JWKS_MIN_REFETCH_SECONDS = 30;
 
+    /** The default of `$adminServerVersion` — the Keycloak server line the integration suite runs against. */
+    public const DEFAULT_ADMIN_SERVER_VERSION = '26.6.0';
+
     private const SERVER_URL_ERROR_PREFIX = 'serverUrl must be an absolute http(s) URL: ';
 
     public string $serverUrl;
@@ -72,6 +75,13 @@ final readonly class KeycloakConfig implements \JsonSerializable
          * (`validateIdToken()`, and the one `exchangeCode()` checks) is always checked against clientId (OIDC Core §3.1.3.7).
          */
         public ?string $expectedAudience = null,
+        /**
+         * The Keycloak server version (`x.y.z`) the admin facade tells its underlying client, so that client never asks
+         * the server (`GET /admin/serverinfo`). Keycloak 26.4+ hides the version there from an account without
+         * manage-realm, which used to fail every admin call made with a least-privilege service account. Default: the
+         * server line this SDK is verified against. Set it to your server's version if the two differ by a major.
+         */
+        public string $adminServerVersion = self::DEFAULT_ADMIN_SERVER_VERSION,
     ) {
         if (trim($serverUrl) === '') {
             throw new KeycloakConfigError('serverUrl is required');
@@ -107,6 +117,10 @@ final readonly class KeycloakConfig implements \JsonSerializable
         }
         if ($this->clockSkew < 0) {
             throw new KeycloakConfigError('clockSkew must be >= 0');
+        }
+        // fschmtt 의 `Builder::withVersion()` 과 같은 모양(`/^\d+\.\d+\.\d+$/D`) — 그쪽이 admin 첫 호출에서 던지기 전에 설정에서 거부한다.
+        if (preg_match('/\A\d+\.\d+\.\d+\z/', $this->adminServerVersion) !== 1) {
+            throw new KeycloakConfigError('adminServerVersion must be x.y.z (e.g. 26.6.0)');
         }
         // createAuthorizationRequest(null) 이 보내는 값이다 — 호출당 값과 같은 규칙(RFC 6749 §3.1.2 · RFC 3986 §2). 고쳐 쓰지 않는다.
         // null 은 허용한다 — 클라이언트가 호출마다 값을 줄 수 있다(둘 다 없으면 그 호출이 R1 이다).
@@ -297,6 +311,7 @@ final readonly class KeycloakConfig implements \JsonSerializable
             'redirectUri' => $this->redirectUri,
             'jwksMinRefetchSeconds' => $this->jwksMinRefetchSeconds,
             'expectedAudience' => $this->expectedAudience,
+            'adminServerVersion' => $this->adminServerVersion,
             'clientSecret' => Masking::mask($this->clientSecret),
         ];
     }

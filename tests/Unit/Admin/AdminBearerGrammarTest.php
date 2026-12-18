@@ -440,15 +440,16 @@ final class AdminBearerGrammarTest extends TestCase
 
             return;
         }
-        self::assertInstanceOf(VersionDetectionException::class, $e, "$id: " . self::describe($e));
-        $cause = $e->getPrevious();
+        // 버전은 설정이 정해 준다(`adminServerVersion`) — 감지가 없으니 부여의 실패가 감싸이지 않고 그대로 raw() 에 닿는다.
+        self::assertInstanceOf(\Throwable::class, $e, "$id: " . self::describe($e));
+        self::assertNotInstanceOf(VersionDetectionException::class, $e, "$id: " . self::describe($e));
+        $cause = $e;
         if (\in_array($expect, ['grammar', 'json', 'jwt'], true)) {   // 셋 다 부여 미들웨어의 거부다
             self::assertInstanceOf(RequestException::class, $cause, "$id: " . self::describe($cause));
             self::assertSame(self::refusal($expect), $cause->getMessage(), $id);
             self::assertFalse($cause->hasResponse(), "$id: 받은 본문(토큰을 담는다)을 달지 않는다");
             self::assertNull($cause->getPrevious(), $id);
         }
-        self::assertInstanceOf(\Throwable::class, $cause, $id);
         self::assertQuotesNoToken($id, $e, false);
         self::assertSame([], $sent, "$id: admin 요청은 나가지 않는다");
     }

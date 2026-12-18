@@ -4,6 +4,20 @@
   "sslRequired": "none",
   "clients": [
     {
+      "clientId": "it-least-privilege",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "bearerOnly": false,
+      "secret": "it-least-privilege-secret",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "authorizationServicesEnabled": false,
+      "fullScopeAllowed": true
+    },
+    {
       "clientId": "it-client",
       "enabled": true,
       "protocol": "openid-connect",
@@ -76,6 +90,18 @@
     }
   ],
   "users": [
+    {
+      "username": "service-account-it-least-privilege",
+      "enabled": true,
+      "serviceAccountClientId": "it-least-privilege",
+      "clientRoles": {
+        "realm-management": [
+          "manage-users",
+          "view-users",
+          "query-users"
+        ]
+      }
+    },
     {
       "username": "service-account-it-client",
       "enabled": true,
