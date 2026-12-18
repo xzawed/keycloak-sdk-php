@@ -157,7 +157,7 @@ final class JwtValidator
         if (str_starts_with($alg, 'HS')) {
             throw new TokenValidationError(sprintf('algorithm not allowed: %s (a JWKS holds public keys only)', $alg));
         }
-        $kid = isset($header['kid']) && is_string($header['kid']) ? $header['kid'] : null;
+        $kid = isset($header['kid']) && is_string($header['kid']) && $header['kid'] !== '' ? $header['kid'] : null;
         if ($kid === null) {
             throw new TokenValidationError('missing kid');
         }

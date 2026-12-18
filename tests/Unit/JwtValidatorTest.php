@@ -664,6 +664,16 @@ final class JwtValidatorTest extends TestCase
     {
         $jwt = $this->sign($this->goodClaims(), kid: null);
         $this->expectException(TokenValidationError::class);
+        $this->expectExceptionMessage('missing kid'); // before any JWKS lookup — registry kid-missing-divergent
+        $this->validator()->validate($jwt);
+    }
+
+    public function testRejectsEmptyKidAsMissing(): void
+    {
+        $jwt = $this->sign($this->goodClaims(), kid: '');
+        self::assertStringContainsString('"kid":""', (string) base64_decode(strtr(explode('.', $jwt)[0], '-_', '+/'), true));
+        $this->expectException(TokenValidationError::class);
+        $this->expectExceptionMessage('missing kid');
         $this->validator()->validate($jwt);
     }
 
