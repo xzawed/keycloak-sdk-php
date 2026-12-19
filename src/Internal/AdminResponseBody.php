@@ -162,9 +162,13 @@ final class AdminResponseBody
      *
      * The shape is not process-wide state: it travels on this call's own stack — the read runs inside `listRead()` or
      * `objectRead()`, and the middleware, which Guzzle runs synchronously inside the `request()` that sends the GET, takes
-     * the innermost of those frames (`shapeOfThisCall`). So reads interleaved in one process (coroutines — PHP Fibers,
-     * whose stacks are their own) each keep their own shape (`AdminReadShapeInterleavingTest`); a static used to hand one
-     * read the other's shape, and its `finally` then left the other with none.
+     * the innermost of those frames (`shapeOfThisCall`). So reads interleaved in one process (coroutines — PHP Fibers) each
+     * keep their own shape (`AdminReadShapeInterleavingTest`); a static used to hand one read the other's shape, and its
+     * `finally` then left the other with none.
+     * ⚠️ A Fiber's backtrace is not its own stack alone — it runs on into the frames of whatever started or resumed it
+     * (measured: past a `Fiber->start` · `Fiber->resume` · `Fiber->throw` frame), so the scan stops at the first frame of
+     * class `Fiber`. Without that, a coroutine started or resumed inside another call's read took that read's shape
+     * (registry php-shape-backtrace-crosses-fiber · `AdminReadShapeFiberBoundaryTest`).
      *
      * @template T
      * @param self::LIST|self::OBJECT $shape
@@ -202,12 +206,19 @@ final class AdminResponseBody
 
     /**
      * 이 요청을 보내는 호출의 읽기 모양 — 호출 스택에서 가장 안쪽의 `listRead` · `objectRead` 프레임(없으면 null). 인자는 읽지 않는다
-     * (`DEBUG_BACKTRACE_IGNORE_ARGS` — 프레임 이름이 모양이다). 파이버 안에서는 그 파이버의 스택만 보인다 — 다른 코루틴의 읽기가 섞이지 않는다.
+     * (`DEBUG_BACKTRACE_IGNORE_ARGS` — 프레임 이름이 모양이다). ⚠️ 파이버의 backtrace 는 자기 스택에서 끝나지 않고 그 파이버를
+     * 시작·재개한 호출의 프레임으로 이어진다(실측 PHP 8.3: `Fiber->start` · `Fiber->resume` · `Fiber->throw` 프레임 너머) — 그래서
+     * `Fiber` 클래스의 첫 프레임(이 파이버의 경계)에서 멈춘다. 파이버 밖의 스택에는 그 프레임이 없다(등록부 php-shape-backtrace-crosses-fiber
+     * · `AdminReadShapeFiberBoundaryTest`).
      */
     private static function shapeOfThisCall(): ?string
     {
         foreach (debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
-            if (($frame['class'] ?? null) !== self::class) {
+            $class = $frame['class'] ?? null;
+            if ($class === \Fiber::class) {
+                return null;   // 이 파이버를 시작·재개한 쪽의 프레임 — 그 읽기는 이 요청의 것이 아니다
+            }
+            if ($class !== self::class) {
                 continue;
             }
             if ($frame['function'] === 'listRead') {
