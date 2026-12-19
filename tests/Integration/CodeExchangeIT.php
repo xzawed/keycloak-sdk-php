@@ -198,10 +198,26 @@ final class CodeExchangeIT extends TestCase
         self::assertLeaksNothing($refused, self::inputs($request, $code, 'it-web'));
     }
 
-    /** 인가 범위에 `openid` 가 없으면 서버는 id_token 을 내지 않는다 — nonce 를 기대하면 그 부재도 거부다. */
+    /**
+     * 설정 scopes 에 `openid` 가 없어도 SDK 가 인가 요청 맨 앞에 더한다 — 서버가 id_token 을 내고 nonce 교환이 통과한다
+     * (등록부 nonce-exchange-needs-openid-scope: 예전에는 늘 「missing id_token」 으로 거부됐다).
+     */
+    public function testExchangeCodeWithTheNonceSucceedsWhenTheConfiguredScopesLackOpenid(): void
+    {
+        $auth = self::web(scopes: ['profile'])->auth();
+        $request = $auth->createAuthorizationRequest(self::REDIRECT_URI);
+        $code = BrowserLogin::login($request, self::REDIRECT_URI, self::USERNAME, self::PASSWORD);
+        $tokens = $auth->exchangeCode($code, $request->codeVerifier, $request->nonce, self::REDIRECT_URI);
+        self::assertNotNull($tokens->idToken);
+    }
+
+    /**
+     * 인가 범위에 `openid` 가 없으면 서버는 id_token 을 내지 않는다 — nonce 를 기대하면 그 부재도 거부다. SDK 는 이제 늘
+     * openid 를 싣으므로 URL 의 scope 를 손으로 바꿔 그 응답을 만든다(Rust `strip_openid_scope` 와 같은 방법).
+     */
     public function testExchangeCodeRefusesATokenResponseWithoutAnIdToken(): void
     {
-        $request = self::web(scopes: ['profile'])->auth()->createAuthorizationRequest(self::REDIRECT_URI);
+        $request = self::stripOpenidScope(self::web(scopes: ['profile'])->auth()->createAuthorizationRequest(self::REDIRECT_URI));
         // 전제: 서버가 정말 id_token 없이 답한다(아니면 아래는 부재가 아니라 다른 거부를 잰다).
         $code = BrowserLogin::login($request, self::REDIRECT_URI, self::USERNAME, self::PASSWORD);
         $unchecked = self::web()->auth()->exchangeCode($code, $request->codeVerifier, null, self::REDIRECT_URI);
@@ -382,6 +398,29 @@ final class CodeExchangeIT extends TestCase
 
         return new AuthorizationRequest(
             url: $base . '?' . implode('&', $kept),
+            state: $request->state,
+            codeVerifier: $request->codeVerifier,
+            nonce: $request->nonce,
+        );
+    }
+
+    /** 인가 URL 의 scope 를 `profile` 로 바꾼다 — SDK 는 늘 openid 를 맨 앞에 싣으므로 openid 없는 요청은 손으로 만든다. */
+    private static function stripOpenidScope(AuthorizationRequest $request): AuthorizationRequest
+    {
+        [$base, $query] = explode('?', $request->url, 2) + [1 => ''];
+        $scopes = [];
+        $pairs = array_map(static function (string $pair) use (&$scopes): string {
+            if (!str_starts_with($pair, 'scope=')) {
+                return $pair;
+            }
+            $scopes[] = rawurldecode(str_replace('+', ' ', substr($pair, 6)));
+
+            return 'scope=profile';
+        }, explode('&', $query));
+        self::assertSame(['openid profile'], $scopes, 'the SDK puts openid first, once');
+
+        return new AuthorizationRequest(
+            url: $base . '?' . implode('&', $pairs),
             state: $request->state,
             codeVerifier: $request->codeVerifier,
             nonce: $request->nonce,

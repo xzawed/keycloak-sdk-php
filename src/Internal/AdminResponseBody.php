@@ -62,6 +62,12 @@ use Psr\Http\Message\StreamInterface;
  * (`refuseNotJsonMedia` — batch v), and the GET of a facade read (`shaped()`) only when the body's top-level JSON value
  * has the read's shape, and for a list read every element is a JSON object (`refuseOtherShape` — batch w · registry
  * admin-list-element-shape-divergent).
+ * ⚠️ No admin response body is decompressed (compression) — every request here sends `Accept-Encoding: identity` and
+ * Guzzle's `decode_content` is false (on curl no `CURLOPT_ENCODING`, on the stream handler no `InflateStream`). Guzzle's
+ * default decoded every coding, and success bodies have no byte cap (lists are legitimately large), so ≈64 KB of gzip
+ * inflated into a 64 MiB user list (measured on main 44847300: peak 70 MB, collection returned). A coded 2xx that arrives
+ * anyway reaches fschmtt as its raw bytes, which no JSON reader takes — the `not json` error. An error body is kept raw too,
+ * capped on the bytes received (before, the cap counted decoded bytes). Token grants are not touched.
  * ⚠️ A `raw()` call is not a facade call: it keeps fschmtt's reading of a 3xx (and of any 2xx media type). The count of running facade calls is
  * process-wide state, so a `raw()` request sent while a facade call is running elsewhere in the process — possible only
  * where calls interleave, as coroutines can — is refused as well.
@@ -189,6 +195,9 @@ final class AdminResponseBody
             if ($isTokenRequest($request)) {
                 return self::promise($handler($request, $options));
             }
+            // 압축을 풀지 않는다(클래스 docblock 「compression」) — 묻는 것은 identity 뿐이고, 그래도 온 압축 본문은 날것으로 둔다.
+            $request = $request->withHeader('Accept-Encoding', 'identity');
+            $options['decode_content'] = false;
             $facade = self::$facadeCalls > 0;   // 파사드 호출이 보내는 요청 — 그 답의 3xx 를 거부한다(클래스 docblock)
             $shape = $facade ? self::shapeOfThisCall() : null;   // 파사드 읽기의 GET — 그 2xx 본문의 최상위 모양(`shaped()`)
             $direct = !self::mayUseProxy($options);   // 프록시가 끼어들 수 있으면 머리에서 끊지 않는다 — 클래스 docblock
@@ -423,8 +432,7 @@ final class AdminResponseBody
     /**
      * 오류 응답에 남긴 본문(상한 싱크의 앞 `TOKEN_RESPONSE_MAX_BYTES` 바이트)을 단다 — `Content-Length` 가 있으면 남긴 길이로 맞춘다.
      * 서버가 알린 길이를 그대로 두면 `raw()` 소비자가 그 응답을 다시 내보낼 때 상대가 오지 않을 바이트를 기다리거나 잘린 전송으로
-     * 실패한다(연결이 살아 있으면 상대의 타임아웃까지 · 닫히면 그 자리에서). 없으면(청크 ·
-     * Guzzle 이 압축을 풀며 뗀 것) 더하지 않는다.
+     * 실패한다(연결이 살아 있으면 상대의 타임아웃까지 · 닫히면 그 자리에서). 없으면(청크) 더하지 않는다.
      */
     private static function withKept(ResponseInterface $response, StreamInterface $capped): ResponseInterface
     {

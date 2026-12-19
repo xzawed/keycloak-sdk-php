@@ -153,7 +153,7 @@ final class AdminResponseBodyTest extends TestCase
     /**
      * 이 nonce 의 `METHOD path` 요청 기록 — 응답이 끝나거나 클라이언트가 닫은 뒤 남는다(필드는 `Fixtures/admin-body-server.php` 머리말).
      *
-     * @return array{written: int, got: int, declared: int, continued: bool, conn: int, tunneled: bool}|null
+     * @return array{written: int, got: int, declared: int, continued: bool, conn: int, tunneled: bool, acceptEncoding: string|null}|null
      */
     private static function record(string $method, string $path): ?array
     {
@@ -167,7 +167,8 @@ final class AdminResponseBodyTest extends TestCase
                 $int = static fn (string $key): int => is_int($r[$key] ?? null) ? $r[$key] : -1;
 
                 return ['written' => $int('written'), 'got' => $int('got'), 'declared' => $int('declared'),
-                    'continued' => ($r['continued'] ?? null) === true, 'conn' => $int('conn'), 'tunneled' => ($r['tunneled'] ?? null) === true];
+                    'continued' => ($r['continued'] ?? null) === true, 'conn' => $int('conn'), 'tunneled' => ($r['tunneled'] ?? null) === true,
+                    'acceptEncoding' => is_string($r['accept_encoding'] ?? null) ? $r['accept_encoding'] : null];
             }
             usleep(20_000);
         }
@@ -794,11 +795,13 @@ final class AdminResponseBodyTest extends TestCase
     }
 
     /**
-     * gzip 오류 본문도 **푼** 바이트로 상한에서 잘린다 — 푸는 것은 싱크 아래(curl · psr7 `InflateStream`)다. 소비자는 Accept-Encoding 을
-     * 정할 수 없다(fschmtt 가 요청 머리를 받지 않는다). 64 MiB 공백을 압축한 본문.
+     * gzip 오류 본문은 풀지 않는다 — admin 요청은 `decode_content` 가 거짓이라(admin gzip success body) 받은 바이트 그대로 남기고, 상한은
+     * 받은 바이트로 센다. 압축 머리(`Content-Encoding`)도 그 본문과 함께 그대로다. 소비자는 Accept-Encoding 을 정할 수 없다(fschmtt 가
+     * 요청 머리를 받지 않는다). 64 MiB 공백을 압축한 본문. 고치기 전에는 Guzzle 이 싱크 아래(curl · psr7 `InflateStream`)에서 풀어
+     * **푼** 바이트로 상한에서 잘랐다(실측 main 44847300: 본문 1,048,576 B · 최대 메모리 curl 3,946,576 B · stream 11,491,184 B).
      */
     #[DataProvider('transports')]
-    public function testAGzipErrorBodyIsCutAtTheCapDecoded(string $transport): void
+    public function testAGzipErrorBodyIsKeptRaw(string $transport): void
     {
         self::route(['GET ' . self::BASE . '/users/u1' => ['status' => 404, 'head' => self::ERROR_HEAD, 'pad' => self::HUGE - strlen(self::ERROR_HEAD), 'gzip' => true]]);
         $this->useTransport($transport);
@@ -811,12 +814,16 @@ final class AdminResponseBodyTest extends TestCase
         $peak = memory_get_peak_usage() - $before;
 
         $body = $result instanceof ClientException ? (string) $result->getResponse()->getBody() : '';
-        self::note(sprintf('[%s] gzip 404: %d ms · peak %d · body %d · %s', $transport, $ms, $peak, strlen($body), self::describe($result)));
+        $sent = self::sent('GET', self::BASE . '/users/u1');
+        self::note(sprintf('[%s] gzip 404: %d ms · peak %d · server wrote %s · body %d · %s', $transport, $ms, $peak, var_export($sent, true), strlen($body), self::describe($result)));
         self::assertInstanceOf(ClientException::class, $result, self::describe($result));
         self::assertSame(404, $result->getResponse()->getStatusCode());
-        self::assertSame(self::CAP, strlen($body));
-        self::assertStringStartsWith(self::ERROR_HEAD, $body, '푼 바이트가 아니다');
-        self::assertFalse($result->getResponse()->hasHeader('Content-Length'), 'Guzzle 이 압축을 풀며 뗀 Content-Length 를 되살렸다');
+        self::assertNotNull($sent);
+        self::assertLessThan(self::CAP, $sent, '압축된 본문이 상한보다 작아야 이 시험이 뜻을 갖는다');
+        self::assertSame($sent, strlen($body), '받은 바이트 그대로가 아니다');
+        self::assertStringStartsWith("\x1f\x8b", $body, '풀었다 — gzip 의 마법 바이트가 아니다');
+        self::assertSame('gzip', $result->getResponse()->getHeaderLine('Content-Encoding'), '날것인 본문의 압축 머리를 뗐다');
+        self::assertSame((string) $sent, $result->getResponse()->getHeaderLine('Content-Length'));
     }
 
     /** GET 의 2xx 는 상한 없이 끝까지 읽는다 — 사용자 목록은 정당하게 크다. */
@@ -832,6 +839,74 @@ final class AdminResponseBodyTest extends TestCase
 
         self::assertGreaterThan(self::CAP, strlen((string) json_encode($users)), '본문이 상한을 넘어야 이 시험이 뜻을 갖는다');
         self::assertCount(count($users), $found);
+    }
+
+    /**
+     * admin gzip success body — admin REST 요청은 `Accept-Encoding: identity` 를 보낸다(조회 · 쓰기 · `raw()`). 고치기 전에는 Guzzle 의
+     * 기본(`decode_content` 참)이 curl 에서 `CURLOPT_ENCODING ''` 로 모든 디코더를 켜고 그 머리를 빼, 서버는 마음대로 압축할 수 있었다.
+     * 토큰 부여는 이 레인 밖이다 — 그 요청의 머리는 바꾸지 않는다(대조).
+     */
+    #[DataProvider('transports')]
+    public function testAdminGzipSuccessBodyAdminRequestsAskForIdentity(string $transport): void
+    {
+        $users = self::BASE . '/users';
+        self::route(["GET $users" => ['head' => '[]'], "DELETE $users/u1" => ['status' => 204]]);
+        $this->useTransport($transport);
+        $admin = new AdminClient(self::config());
+
+        $admin->users()->search();
+        $admin->users()->delete('u1');
+        [$raw] = self::timed(static fn () => $admin->raw()->users()->get('r', 'u1'));   // 경로가 없어 404 — 머리만 본다
+        $header = static function (string $method, string $path): string {
+            $record = self::record($method, $path);
+
+            return $record === null ? 'no record' : ($record['acceptEncoding'] ?? 'absent');
+        };
+        $seen = ['GET users' => $header('GET', $users), 'DELETE user' => $header('DELETE', "$users/u1"), 'raw GET user' => $header('GET', "$users/u1")];
+        $grant = $header('POST', '/realms/r/protocol/openid-connect/token');
+
+        self::note(sprintf('[%s] Accept-Encoding: %s · token grant %s', $transport, json_encode($seen), $grant));
+        self::assertInstanceOf(ClientException::class, $raw, self::describe($raw));
+        self::assertSame(['GET users' => 'identity', 'DELETE user' => 'identity', 'raw GET user' => 'identity'], $seen);
+        self::assertNotSame('no record', $grant, '토큰 부여 기록이 없다');
+        self::assertNotSame('identity', $grant, '토큰 부여의 머리를 바꿨다 — 이 레인 밖이다');
+    }
+
+    /**
+     * admin gzip success body — 2xx 본문의 압축을 풀지 않는다(`decode_content` 거짓). 64 KiB 남짓한 gzip 이 64 MiB 넘는 올바른 JSON
+     * 배열로 풀리는 2xx 도 날것의 gzip 바이트로 파사드의 엄격한 JSON 읽기에 닿아 `not json` 과 같은 오류다 — 같은 서버에서 먼저 잰
+     * 대조와 형 · 메시지 · 코드 · 상태가 같다. 성공 본문에 바이트 상한은 없다(`testASuccessBodyAGetUsesIsReadWhole`). 실측(main
+     * 44847300): 두 전송 다 67,108,876 B 로 풀어 사용자 목록을 돌려줬다.
+     */
+    #[DataProvider('transports')]
+    public function testAdminGzipSuccessBodyIsNotDecoded(string $transport): void
+    {
+        $users = self::BASE . '/users';
+        $this->useTransport($transport);
+        self::route(["GET $users" => ['head' => 'not json']]);
+        [$control] = self::timed(static fn () => (new AdminClient(self::config()))->users()->search());
+        self::assertInstanceOf(KeycloakAdminError::class, $control, '대조: 2xx 본문 `not json` 이 실패해야 한다 — ' . self::describe($control));
+
+        $head = '[{"id":"u1","username":"u"}';
+        self::route(["GET $users" => ['head' => $head, 'pad' => self::HUGE - strlen($head), 'tail' => ']', 'gzip' => true]]);
+        $admin = new AdminClient(self::config());
+        gc_collect_cycles();
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+        [$result, $ms] = self::timed(static fn () => $admin->users()->search());
+        $peak = memory_get_peak_usage() - $before;
+        $record = self::record('GET', $users);
+
+        self::note(sprintf('[%s] gzip 200 list (%s B on the wire → %d B inflated): %d ms · peak %d · Accept-Encoding %s · %s', $transport, var_export($record['written'] ?? null, true), self::HUGE + 1, $ms, $peak, var_export($record['acceptEncoding'] ?? null, true), self::describe($result)));
+        self::assertNotNull($record, '서버 기록이 없다');
+        self::assertLessThan(self::CAP, $record['written'], '압축된 본문이 작아야 이 시험이 뜻을 갖는다');
+        self::assertInstanceOf(KeycloakAdminError::class, $result, '압축을 풀어 썼다 — ' . self::describe($result));
+        self::assertSame(
+            [$control::class, $control->getMessage(), $control->getCode(), $control->getStatusCode()],
+            [$result::class, $result->getMessage(), $result->getCode(), $result->getStatusCode()],
+            '2xx 본문 `not json` 과 같은 오류여야 한다',
+        );
+        self::assertLessThan(16 * 1048576, $peak, "최대 메모리 $peak B — 압축을 풀었다");
     }
 
     /**

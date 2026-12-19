@@ -69,6 +69,8 @@ final class AuthClient
     }
 
     /**
+     * The `scope` parameter is always `openid` once, first, then the configured scopes in order.
+     *
      * @param string|null $redirectUri The callback URL to use for this request only. null means the config value.
      *   ⚠️ This is where an app with several callbacks (multi-tenant, per environment) serves them with one client —
      *   isomorphic with the other eight SDKs. **Pass the same value to `exchangeCode()`** (RFC 6749 §4.1.3).
@@ -83,7 +85,7 @@ final class AuthClient
         // (실측 2026-08-15: HAS_NONCE_KEY=yes MATCHES=yes). pkceMethod 생성자 옵션의 no-op과 다른 부류.
         $nonce = self::randomUrlSafe();
         $options = [
-            'scope' => implode(' ', $this->config->scopes),
+            'scope' => self::authorizationScope($this->config->scopes),
             'nonce' => $nonce,
         ];
         // ⚠️ 키가 비어 있으면 상류가 생성자 값으로 채운다(`AbstractProvider::getAuthorizationParameters`).
@@ -160,6 +162,28 @@ final class AuthClient
     private static function randomUrlSafe(): string
     {
         return rtrim(strtr(base64_encode(random_bytes(24)), '+/', '-_'), '=');
+    }
+
+    /**
+     * 인가 요청의 scope — 정확한 openid 를 맨 앞에 한 번, 이어서 설정값을 공백으로 나눈 토큰을 순서대로(빈 토큰·openid 제외).
+     * openid 가 없으면 Keycloak 이 id_token 을 주지 않아 nonce 교환이 늘 실패했다(AuthUrlOpenidScopeTest). 아홉 언어가 같은
+     * 문자열을 낸다(Rust 는 openidconnect 가 맨 앞에 붙인다). ⚠️ 빈 문자열을 넘기면 상류가 기본 스코프(`profile email openid`)로
+     * 채웠다 — 결과가 늘 openid 를 담으므로 그 길은 닫힌다. client_credentials 는 설정값 그대로다.
+     *
+     * @param array<int, string> $scopes
+     */
+    private static function authorizationScope(array $scopes): string
+    {
+        $rest = [];
+        foreach ($scopes as $scope) {
+            foreach (explode(' ', $scope) as $token) {
+                if ($token !== '' && $token !== 'openid') {
+                    $rest[] = $token;
+                }
+            }
+        }
+
+        return implode(' ', ['openid', ...$rest]);
     }
 
     public function clientCredentialsToken(): TokenSet

@@ -13,7 +13,8 @@ declare(strict_types=1);
  * `{"nonce": 문자열, "routes": {"METHOD /path": 명세}}`, 명세는
  * `{"status": int, "headers": {이름: 값}, "head": 문자열, "pad": 공백 바이트, "stall": 쓰고 멈출 본문 바이트(없으면 끝까지),
  *   "close": bool(stall 에서 붙들지 않고 닫는다), "length": bool(Content-Length 를 단다 — 기본 참, 거짓이면 연결 종료로 끝),
- *   "gzip": bool(head + pad 를 gzip 으로 보낸다 — stall 은 압축된 바이트로 센다), "keep": bool(응답 뒤 연결을 닫지 않는다 — stall 이
+ *   "gzip": bool(head + pad 를 gzip 으로 보낸다 — stall 은 압축된 바이트로 센다), "tail": 문자열(gzip 일 때만 — pad 뒤에 붙여
+ *   함께 압축한다: 64 MiB 로 풀리는 JSON 배열을 압축한 채로만 만든다), "keep": bool(응답 뒤 연결을 닫지 않는다 — stall 이
  *   없을 때만), "chunked": bool(Content-Length 대신 Transfer-Encoding: chunked — stall 은 청크 안의 바이트로 센다),
  *   "cl": int(본문과 상관없이 이 Content-Length 를 단다 — 규격을 어기는 서버),
  *   "interim": {"status": 1xx, "headers": {이름: 값}}(최종 응답 앞에 중간 응답 하나를 보낸다)}`. 204 에는 Content-Length 를 달지 않는다.
@@ -23,7 +24,7 @@ declare(strict_types=1);
  * 요청마다 응답이 끝나거나 클라이언트가 닫은 뒤 `<디렉터리>/sent.log` 에 한 줄을 남긴다 — `{"method", "path", "nonce",
  * "written": 써 보낸 본문 바이트, "got": 받은 요청 본문 바이트, "declared": 요청의 Content-Length, "continued": 100 Continue 를
  * 보냈는가, "conn": 연결 번호(1 부터), "tunneled": CONNECT 터널 너머로 왔는가, "target": 요청 줄의 대상 그대로 — 풀지도 정규화하지도
- * 않는다(`AdminPathSegmentTest`)}`.
+ * 않는다(`AdminPathSegmentTest`), "accept_encoding": 요청의 Accept-Encoding 값(없으면 null — `AdminResponseBodyTest`)}`.
  */
 
 $port = (int) ($argv[1] ?? 0);
@@ -45,8 +46,8 @@ $token = static function () use ($b64): string {
 /** @param array<mixed> $spec */
 $int = static fn (array $spec, string $key, int $default): int => is_int($spec[$key] ?? null) ? $spec[$key] : $default;
 
-/** head 뒤에 공백 pad 바이트를 붙인 본문의 gzip — 큰 pad 를 한꺼번에 만들지 않는다. */
-$gzip = static function (string $head, int $pad) use ($spaces): string {
+/** head 뒤에 공백 pad 바이트와 tail 을 붙인 본문의 gzip — 큰 pad 를 한꺼번에 만들지 않는다. */
+$gzip = static function (string $head, int $pad, string $tail) use ($spaces): string {
     $ctx = deflate_init(ZLIB_ENCODING_GZIP);
     if ($ctx === false) {
         return '';
@@ -56,7 +57,7 @@ $gzip = static function (string $head, int $pad) use ($spaces): string {
         $out .= (string) deflate_add($ctx, substr($spaces, 0, min($left, 65536)), ZLIB_NO_FLUSH);
     }
 
-    return $out . deflate_add($ctx, '', ZLIB_FINISH);
+    return $out . deflate_add($ctx, $tail, ZLIB_FINISH);
 };
 
 // ⚠️ 소켓을 받는 것은 이름 있는 함수다 — phpstan 은 변수에 담은 클로저의 `@param resource` 를 읽지 않는다.
@@ -65,7 +66,7 @@ $gzip = static function (string $head, int $pad) use ($spaces): string {
  * 요청 머리와 본문을 읽는다 — 머리는 빈 줄까지, 본문은 Content-Length 만큼. 클라이언트가 닫았으면 null.
  *
  * @param resource $conn
- * @return array{0: string, 1: string, 2: int, 3: int, 4: bool, 5: string}|null [메서드, 경로, 받은 본문 바이트, Content-Length, 100 Continue, 요청 줄의 원래 대상]
+ * @return array{0: string, 1: string, 2: int, 3: int, 4: bool, 5: string, 6: string|null}|null [메서드, 경로, 받은 본문 바이트, Content-Length, 100 Continue, 요청 줄의 원래 대상, Accept-Encoding]
  */
 function arb_read_request($conn): ?array
 {
@@ -100,7 +101,7 @@ function arb_read_request($conn): ?array
     }
     $path = parse_url($target, PHP_URL_PATH);
 
-    return [$method, is_string($path) ? $path : '/', $got, $declared, $continued, $target];
+    return [$method, is_string($path) ? $path : '/', $got, $declared, $continued, $target, $headers['accept-encoding'] ?? null];
 }
 
 /**
@@ -184,7 +185,7 @@ for (;;) {
         fclose($conn);
         continue;
     }
-    [$method, $path, $got, $declared, $continued, $target] = $request;
+    [$method, $path, $got, $declared, $continued, $target, $acceptEncoding] = $request;
     $state = json_decode((string) @file_get_contents($dir . '/state.json'), true);
     $state = is_array($state) ? $state : [];
     $routes = is_array($state['routes'] ?? null) ? $state['routes'] : [];
@@ -203,7 +204,7 @@ for (;;) {
             file_put_contents($dir . '/sent.log', json_encode($record) . "\n", FILE_APPEND | LOCK_EX);
             continue;
         }
-        [$method, $path, $got, $declared, $continued, $target] = $request;
+        [$method, $path, $got, $declared, $continued, $target, $acceptEncoding] = $request;
         $tunneled = true;
     }
     $spec = $routes["$method $path"] ?? null;
@@ -226,7 +227,7 @@ for (;;) {
     $head = is_string($spec['head'] ?? null) ? $spec['head'] : '';
     $pad = $int($spec, 'pad', 0);
     if (($spec['gzip'] ?? false) === true) {
-        $headBody = $gzip($head, $pad);
+        $headBody = $gzip($head, $pad, is_string($spec['tail'] ?? null) ? $spec['tail'] : '');
         $total = strlen($headBody);
         $headers['Content-Encoding'] = 'gzip';
     } else {
@@ -279,6 +280,6 @@ for (;;) {
         @fclose($conn);
     }
     $record = ['method' => $method, 'path' => $path, 'nonce' => is_string($state['nonce'] ?? null) ? $state['nonce'] : '',
-        'written' => $written, 'got' => $got, 'declared' => $declared, 'continued' => $continued, 'conn' => $id, 'tunneled' => $tunneled, 'target' => $target];
+        'written' => $written, 'got' => $got, 'declared' => $declared, 'continued' => $continued, 'conn' => $id, 'tunneled' => $tunneled, 'target' => $target, 'accept_encoding' => $acceptEncoding];
     file_put_contents($dir . '/sent.log', json_encode($record) . "\n", FILE_APPEND | LOCK_EX);
 }
