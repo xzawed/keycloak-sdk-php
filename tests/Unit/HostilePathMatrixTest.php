@@ -99,6 +99,19 @@ final class HostilePathMatrixTest extends TestCase
         'Internal\\AdminTokenStorage::storeAccessToken' => 'fschmtt TokenStorageInterface 의 setter — 프로퍼티에 넣을 뿐 HTTP 클라이언트를 '
             . '쥐지 않아 요청을 낼 수 없다. 합성기는 Lcobucci\\JWT\\Token(인터페이스)을 만들지 못한다. 동작은 AdminUnauthorizedInvalidationTest 가 잰다.',
         'Internal\\AdminTokenStorage::storeRefreshToken' => 'Internal\\AdminTokenStorage::storeAccessToken 과 같은 부류(요청을 낼 수 없다).',
+        'Internal\\AdminLeadToken::wrap' => '정적 감싸개 — 인자(토큰)만 보고 HTTP 클라이언트를 쥐지 않아 요청을 낼 수 없다. 합성기는 '
+            . 'Lcobucci\\JWT\\Token(인터페이스)을 만들지 못한다. 동작은 AdminLibShortTokenTest 가 잰다.',
+        'Internal\\AdminLeadToken::isExpired' => 'AdminTokenStorage::storeAccessToken 이 만들어 그 저장소에만 둔다 — 뿌리는 admin 요청을 내지 않아 '
+            . '걷기가 안 닿는다(FacadeDumpTest::EXEMPT 와 같은 이유). 감싼 토큰에 묻기만 해 요청을 낼 수 없다. 동작은 AdminLibShortTokenTest 가 잰다.',
+        'Internal\\AdminLeadToken::headers' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',
+        'Internal\\AdminLeadToken::isPermittedFor' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',
+        'Internal\\AdminLeadToken::isIdentifiedBy' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',
+        'Internal\\AdminLeadToken::isRelatedTo' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',
+        'Internal\\AdminLeadToken::hasBeenIssuedBy' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',
+        'Internal\\AdminLeadToken::hasBeenIssuedBefore' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',
+        'Internal\\AdminLeadToken::isMinimumTimeBefore' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',
+        'Internal\\AdminLeadToken::toString' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',
+        'Internal\\AdminLeadToken::__debugInfo' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(가린 표만 돌려준다 — AdminLibShortTokenTest 가 잰다).',
         'Internal\\TokenResponseCap::read' => '정적 판독기 — 인자로 받은 스트림만 읽고 HTTP 클라이언트를 쥐지 않아 요청을 낼 수 없다. '
             . '합성기는 StreamInterface 를 만들지 못한다(Token\\TokenSet::fromArray 와 같은 부류). 동작은 TokenResponseCapTest 가 잰다.',
         'Internal\\TokenResponseCap::overflowed' => '정적 판정기 — 인자로 받은 싱크의 크기만 본다(요청을 낼 수 없다). 합성기는 '

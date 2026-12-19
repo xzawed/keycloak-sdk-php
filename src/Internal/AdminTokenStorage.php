@@ -30,9 +30,13 @@ final class AdminTokenStorage implements TokenStorageInterface
 
     private ?Token $refreshToken = null;
 
+    /**
+     * Stores the token with the SDK's lead (`AdminLeadToken`) — a token living 30 s or less is kept for half its lifetime
+     * instead of being expired as soon as it is stored (registry `admin-lib-token-min-validity-30`).
+     */
     public function storeAccessToken(Token $accessToken): void
     {
-        $this->accessToken = $accessToken;
+        $this->accessToken = AdminLeadToken::wrap($accessToken, time());
     }
 
     public function storeRefreshToken(Token $refreshToken): void

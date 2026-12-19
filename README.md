@@ -247,6 +247,19 @@ Five resources, five operations each. Methods take the library's representation 
 
 Issuer, token, authorization, introspection, end-session and JWKS URLs are assembled from the stored `serverUrl` and that realm segment; the admin API's base URL is the stored `serverUrl`. `.well-known/openid-configuration` is not fetched, so a discovery document cannot rename an endpoint.
 
+### Share the JWKS across PHP-FPM requests
+
+Under PHP-FPM every request builds a new client, so by default the first validation of every request fetches the JWKS. Pass any PSR-16 cache (`psr/simple-cache` 1, 2 or 3) as the second argument and the key set is shared instead:
+
+```php
+$client = KeycloakClient::create($config, $psr16Cache);
+```
+
+Only the JWKS document (public keys) goes in the cache, with the time it was fetched; tokens never do. The 300-second key-set lifetime still counts from that fetch, whichever process made it, so a key removed from the realm stops passing within 300 seconds, as without a cache. A cached document is checked like a fetched one, a key ID it does not hold still triggers a rate-limited fetch, and a cache that fails or holds something unusable or stale just means a fetch.
+
+> [!WARNING]
+> **The cache is a trust boundary.** Anyone who can write that cache entry can plant signing keys, and the SDK will then accept tokens signed with them. Use a cache only your application writes — not one shared with other tenants or services.
+
 ## Security defaults
 
 <img src="https://raw.githubusercontent.com/xzawed/KeyCloakSDK/main/docs/assets/readme/php/security.svg" alt="What validate() does to a token, in order: refuse an oversized token, refuse one without exactly two dots, gate the header algorithm against the pinned list, look the key up in the JWKS cache — keys expire, refetches are rate-limited and failures back off — verify the signature, then check the claims: exact iss, aud containment, exp required, bounded clock skew, typ Bearer or DPoP. Only then does it return a ValidatedToken. Alongside: secrets are masked, TLS verification is on, the clients the SDK builds have timeouts set, redirects are not followed, response bodies are size-capped, and an expired key set is never used." width="100%">
@@ -277,7 +290,7 @@ Issuer, token, authorization, introspection, end-session and JWKS URLs are assem
 </details>
 
 > [!NOTE]
-> **Two scope limits worth knowing.** The JWKS cache and its rate limit are per-`JwksStore` in-memory state, so how far they reach depends on how you deploy: under a long-running worker (Swoole, RoadRunner) they span requests, but under classic PHP-FPM every request builds a fresh store and the limit applies only within that one request. Second, masking covers this SDK's own `__toString()` and `json_encode()`, plus the engine dumps that honour `__debugInfo()` — `var_dump()`, `print_r()` and `debug_zval_dump()`. It does **not** cover `var_export()`, which reads the properties directly and prints the raw value. PHP also has no erasable string type, so the client secret lives in an ordinary `string` for its lifetime: masking is defence in depth, not a guarantee about your logs. Reporting and supported versions: [SECURITY.md](https://github.com/xzawed/KeyCloakSDK/blob/main/SECURITY.md).
+> **Two scope limits worth knowing.** The JWKS cache and its rate limit are per-`JwksStore` in-memory state, so how far they reach depends on how you deploy: under a long-running worker (Swoole, RoadRunner) they span requests, but under classic PHP-FPM every request builds a fresh store and the limit applies only within that one request (a [PSR-16 cache](#share-the-jwks-across-php-fpm-requests) shares the key set, not the limit). Second, masking covers this SDK's own `__toString()` and `json_encode()`, plus the engine dumps that honour `__debugInfo()` — `var_dump()`, `print_r()` and `debug_zval_dump()`. It does **not** cover `var_export()`, which reads the properties directly and prints the raw value. PHP also has no erasable string type, so the client secret lives in an ordinary `string` for its lifetime: masking is defence in depth, not a guarantee about your logs. Reporting and supported versions: [SECURITY.md](https://github.com/xzawed/KeyCloakSDK/blob/main/SECURITY.md).
 
 ## Errors
 

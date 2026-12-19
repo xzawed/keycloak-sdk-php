@@ -729,7 +729,9 @@ final class JwtValidatorTest extends TestCase
     public function testUnsupportedSignatureAlgorithmSetMembersEachVerifyARealToken(): void
     {
         $b64u = static fn (string $s): string => rtrim(strtr(base64_encode($s), '+/', '-_'), '=');
+        // ⚠️ openssl 은 좌표의 앞 0 바이트를 떼고 돌려준다(≈ 1/256) — JWK 의 x · y 는 곡선 길이 그대로여야 하므로 채운다(CI 8.3 에서 한 번 깨졌다).
         $ec = static function (string $curve, string $crv) use ($b64u): array {
+            $len = ['prime256v1' => 32, 'secp384r1' => 48, 'secp256k1' => 32][$curve];
             $k = openssl_pkey_new(['curve_name' => $curve, 'private_key_type' => OPENSSL_KEYTYPE_EC]);
             self::assertNotFalse($k);
             self::assertTrue(openssl_pkey_export($k, $priv));
@@ -739,7 +741,10 @@ final class JwtValidatorTest extends TestCase
             self::assertIsString($details['ec']['x']);
             self::assertIsString($details['ec']['y']);
 
-            return [$priv, ['kty' => 'EC', 'kid' => 'test-kid', 'crv' => $crv, 'x' => $b64u($details['ec']['x']), 'y' => $b64u($details['ec']['y'])]];
+            $x = str_pad($details['ec']['x'], $len, "\0", STR_PAD_LEFT);
+            $y = str_pad($details['ec']['y'], $len, "\0", STR_PAD_LEFT);
+
+            return [$priv, ['kty' => 'EC', 'kid' => 'test-kid', 'crv' => $crv, 'x' => $b64u($x), 'y' => $b64u($y)]];
         };
         $rsaJwk = $this->key['jwk'];
         unset($rsaJwk['alg']);

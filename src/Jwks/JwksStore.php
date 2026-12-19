@@ -8,6 +8,7 @@ use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestFactoryInterface;
 use Psr\Http\Message\StreamInterface;
+use Psr\SimpleCache\CacheInterface;
 use Xzawed\Keycloak\Exception\KeycloakTransportError;
 use Xzawed\Keycloak\Exception\SanitizedCause;
 use Xzawed\Keycloak\KeycloakConfig;
@@ -17,6 +18,7 @@ use Xzawed\Keycloak\Exception\TokenValidationError;
  * DoS-safe JWKS store: caches by kid; within the lifetime (300 seconds) it refetches only for an unresolved kid, and the
  * refetch is rate-limited.
  * Blocks the unauthenticated DoS amplification in which forged-signature (wrong kid) spam hits the IdP.
+ * An optional PSR-16 cache shares the JWKS document across processes (PHP-FPM) — see the constructor's `$cache`.
  */
 final class JwksStore
 {
@@ -43,10 +45,22 @@ final class JwksStore
      */
     public const JWKS_READ_CHUNK_BYTES = 8192;
 
+    /** Prefix of the PSR-16 key; the rest is the JWKS URI's SHA-256 hex, cut so the key stays within PSR-16's 64 characters. */
+    private const CACHE_KEY_PREFIX = 'kcsdk.jwks.';
+
+    /**
+     * 공유 캐시 항목(`{"at":…,"doc":…}`)을 풀기 **전의** 바이트 상한. 상한 안 문서는 JSON 문자열로 이스케이프돼도 두 배를
+     * 넘지 않고(`parse()` 를 지난 문서라 UTF-8 이고 날 제어 문자는 공백 셋뿐이다), 감싸는 부분은 64 바이트 안이다.
+     */
+    private const CACHE_ENTRY_MAX_BYTES = 2 * self::JWKS_MAX_BYTES + 64;
+
     /** @var array<string,array<string,mixed>> kid → JWK */
     private array $keys = [];
-    /** `$keys` 를 가져온 적재가 끝난 단조 시각(초) — 수명의 기준. null 이면 아직 적재하지 못했다. */
-    private ?float $fetchedAt = null;
+    /**
+     * `$keys` 의 만료 단조 시각(초). 이 프로세스가 받았으면 적재가 끝난 때 + 수명, 공유 캐시에서 왔으면 + (수명 − 항목의 나이)
+     * — 어느 프로세스가 받았든 IdP 에서 받은 뒤 수명을 넘겨 쓰지 않는다. null 이면 아직 적재하지 못했다.
+     */
+    private ?float $expiresAt = null;
     private ?int $lastRefetchAt = null;
 
     /**
@@ -65,6 +79,25 @@ final class JwksStore
      */
     private \Closure $clock;
 
+    /**
+     * 벽시계(유닉스 초) — 프로세스를 넘는 값은 이것뿐이다: 공유 캐시 항목의 받은 시각 `at` 과 그 나이, 그리고 강제 재조회
+     * 게이트. 단조 시계는 프로세스마다 원점이 달라 캐시에 실을 수 없다. `$clock` 과 같은 시험 이음매다.
+     *
+     * @var \Closure(): int
+     */
+    private \Closure $wallClock;
+
+    /**
+     * @param CacheInterface|null $cache Optional PSR-16 cache that shares the JWKS document (public keys only) between
+     *   processes — under PHP-FPM every request is a new process, so without it the first validation of every request
+     *   fetches the JWKS. Tokens are never put in it: they stay in memory. The entry carries the time the document was
+     *   fetched, and a key set is never used more than 300 seconds after that, whichever process fetched it — the same
+     *   lifetime as without a cache, so a key removed from the realm stops passing within 300 seconds. A cached document
+     *   is parsed and filtered exactly like a fetched one (size cap, `oct` keys dropped, at least one usable key); an
+     *   older or future entry, anything unusable, and any exception the cache throws, is a miss.
+     *   ⚠️ The cache is your trust boundary: anyone who can write its entry can plant signing keys, and the SDK then
+     *   accepts tokens signed with them. Use a cache only your application writes.
+     */
     public function __construct(
         private readonly string $jwksUri,
         private readonly ClientInterface $http,
@@ -73,8 +106,10 @@ final class JwksStore
         // `final class` + public 생성자라 소비자가 파사드를 거치지 않고 직접 생성할 수 있고,
         // 예전에는 그 경로가 문서의 30이 아니라 60을 받았다(2026-08-13 Task D1).
         private readonly int $minRefetchIntervalSeconds = KeycloakConfig::DEFAULT_JWKS_MIN_REFETCH_SECONDS,
+        private readonly ?CacheInterface $cache = null,
     ) {
         $this->clock = static fn (): float => (float) \hrtime(true) / 1e9;
+        $this->wallClock = static fn (): int => \time();
         $this->backoff = new FailureBackoff(fn (): float => ($this->clock)());
     }
 
@@ -86,16 +121,24 @@ final class JwksStore
      */
     public function getKeyByKid(#[\SensitiveParameter] string $kid): array
     {
-        $fetchedAt = $this->fetchedAt;
-        if ($fetchedAt === null || ($this->clock)() - $fetchedAt >= self::JWKS_MAX_AGE_SECONDS) {
-            // 초기 로드와 수명이 지난 집합은 같은 콜드 적재다 — rate-limit 을 소모하지 않고(첫 키회전 허용), 실패하면 그 오류로 끝난다
-            $this->fetch();
+        $expiresAt = $this->expiresAt;
+        $cacheRead = false;
+        if ($expiresAt === null || ($this->clock)() >= $expiresAt) {
+            // 초기 로드와 수명이 지난 집합은 같은 콜드 적재다 — rate-limit 을 소모하지 않고(첫 키회전 허용), 실패하면 그 오류로 끝난다.
+            // 공유 캐시가 먼저다 — 쓸 수 있는 항목이면 네트워크도 실패 백오프도 건드리지 않는다.
+            $cacheRead = true;
+            $cached = $this->readCache();
+            if ($cached !== null) {
+                $this->adopt($cached['keys'], $cached['age']);
+            } else {
+                $this->fetch();
+            }
         }
         if (isset($this->keys[$kid])) {
             return $this->keys[$kid];
         }
         // 미해결 kid → 조건부 재조회(rate-limit)
-        $now = \time();
+        $now = ($this->wallClock)();
         if ($this->lastRefetchAt !== null && ($now - $this->lastRefetchAt) < $this->minRefetchIntervalSeconds) {
             // ⚠️ kid 는 검증 중인 토큰이 고른 값이다 — 인용하지 않는다(TokenValueEchoTest · rust/src/jwks.rs 와 같은 문구).
             throw new TokenValidationError('unknown kid (refetch rate-limited)');
@@ -104,6 +147,15 @@ final class JwksStore
         // stamp-after-fetch면 실패한 fetch가 lastRefetchAt을 갱신하지 못해, 위조 kid 스팸이
         // IdP를 무제한 때린다(미인증 DoS 증폭). Rust/Go/Python/Ruby 동형.
         $this->lastRefetchAt = $now;
+        // 다른 프로세스가 회전 뒤의 문서를 이미 캐시에 썼을 수 있다 — 그 문서가 kid 를 풀면 네트워크로 가지 않는다.
+        // ⚠️ 읽기는 게이트 **뒤**다 — 앞이면 위조 kid 스팸이 캐시 백엔드를 무제한 두드린다. 이 호출의 콜드 적재가 방금
+        // 읽었으면 다시 읽지 않는다(같은 문서다).
+        $cached = $cacheRead ? null : $this->readCache();
+        if ($cached !== null && isset($cached['keys'][$kid])) {
+            $this->adopt($cached['keys'], $cached['age']);
+
+            return $cached['keys'][$kid];
+        }
         $this->fetch();
         if (isset($this->keys[$kid])) {
             return $this->keys[$kid];
@@ -154,12 +206,103 @@ final class JwksStore
                 sprintf('JWKS response exceeds %d bytes', self::JWKS_MAX_BYTES),
             );
         }
-        $json = json_decode($buf, true);
         // ⚠️ 「JWKS response invalid」 는 접두로 남는다 — 소비자가 그 문구로 맞출 수 있다. 뒤에 원인을 붙여 503 과 깨진
         // 본문을 가른다(예전에는 같은 문구였다). 상태를 먼저 본다 — JSON 아닌 오류 본문도 상태로 말한다.
         if ($response->getStatusCode() !== 200) {
             throw new KeycloakTransportError(sprintf('JWKS response invalid: HTTP %d', $response->getStatusCode()));
         }
+        $map = self::parse($buf);
+        $this->adopt($map);
+        $this->writeCache($buf, ($this->wallClock)());
+    }
+
+    /**
+     * 공유 캐시 항목 `{"at":받은 유닉스 초,"doc":받은 그대로의 문서}` 를 읽어, 문서를 네트워크 본문과 **같은** 길(상한 ·
+     * {@see parse()})로 판정한다. 없음 · 문자열 아님 · 항목/문서 상한 초과 · `at` 이 정수 아님 · 나이가 음수(미래 — 시계
+     * 어긋남)이거나 수명 이상 · 래퍼 없는 문서(옛 형식) · 파싱 실패 · 캐시가 던진 예외는 모두 미스(null)다 — 캐시는 검증을
+     * 실패시키지 않는다. 미스 뒤의 성공한 받기가 덮어쓴다.
+     *
+     * @return array{keys: array<string,array<string,mixed>>, age: int}|null kid → JWK 와 항목의 나이(초)
+     */
+    private function readCache(): ?array
+    {
+        if ($this->cache === null) {
+            return null;
+        }
+        try {
+            $entry = $this->cache->get($this->cacheKey());
+        } catch (\Throwable) {
+            return null;
+        }
+        if (!is_string($entry) || strlen($entry) > self::CACHE_ENTRY_MAX_BYTES) {
+            return null;
+        }
+        $e = json_decode($entry, true);
+        if (!is_array($e) || !is_int($e['at'] ?? null) || !is_string($e['doc'] ?? null)) {
+            return null;
+        }
+        $age = ($this->wallClock)() - $e['at'];
+        if ($age < 0 || $age >= self::JWKS_MAX_AGE_SECONDS || strlen($e['doc']) > self::JWKS_MAX_BYTES) {
+            return null;
+        }
+        try {
+            return ['keys' => self::parse($e['doc']), 'age' => $age];
+        } catch (KeycloakTransportError) {
+            return null;
+        }
+    }
+
+    /**
+     * 성공한 받기의 본문을 받은 그대로, 받은 시각과 함께 쓴다 — TTL 은 키 집합 수명이다(그 뒤의 항목은 어차피 미스다).
+     * 캐시가 던지면 쓰지 않고 넘어간다(검증은 이미 성공했다).
+     */
+    private function writeCache(string $doc, int $at): void
+    {
+        if ($this->cache === null) {
+            return;
+        }
+        $entry = json_encode(['at' => $at, 'doc' => $doc], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if ($entry === false) {
+            return; // parse() 를 지난 문서라 UTF-8 이다 — 방어선
+        }
+        try {
+            $this->cache->set($this->cacheKey(), $entry, self::JWKS_MAX_AGE_SECONDS);
+        } catch (\Throwable) {
+            // 미스와 같다 — 다음 프로세스가 다시 받는다
+        }
+    }
+
+    /**
+     * PSR-16 가 모든 구현에 요구하는 키는 `A-Z a-z 0-9 _ .` 로 64 자까지다 — 접두 11 자 + SHA-256 hex 앞 53 자(212 비트).
+     */
+    private function cacheKey(): string
+    {
+        return self::CACHE_KEY_PREFIX . substr(hash('sha256', $this->jwksUri), 0, 64 - strlen(self::CACHE_KEY_PREFIX));
+    }
+
+    /**
+     * 수명은 적재가 끝난 이 시각부터다(강제 재조회도 다시 시작한다). 공유 캐시의 집합은 그 항목의 나이만큼 덜 산다 — IdP 에서
+     * 받은 뒤 수명을 넘겨 쓰지 않는다.
+     *
+     * @param array<string,array<string,mixed>> $map
+     * @param int $age 집합을 IdP 에서 받은 뒤 지난 초(이 프로세스가 받았으면 0)
+     */
+    private function adopt(array $map, int $age = 0): void
+    {
+        $this->keys = $map;
+        $this->expiresAt = ($this->clock)() + (self::JWKS_MAX_AGE_SECONDS - $age);
+    }
+
+    /**
+     * JWKS 본문을 kid → JWK 로 푼다 — 네트워크 본문과 공유 캐시의 문서가 **같이** 지나는 유일한 길이다.
+     *
+     * @return array<string,array<string,mixed>>
+     *
+     * @throws KeycloakTransportError 키 집합이 아니거나 쓸 수 있는 키가 없다
+     */
+    private static function parse(string $buf): array
+    {
+        $json = json_decode($buf, true);
         if (!is_array($json) || !isset($json['keys']) || !is_array($json['keys'])) {
             throw new KeycloakTransportError('JWKS response invalid: body is not a JWK set');
         }
@@ -191,8 +334,8 @@ final class JwksStore
             // 원소가 있었는데 다 버려졌으면(kid 없음 · oct) 「키 없음」이 아니라 「쓸 수 있는 키 없음」이다.
             throw new KeycloakTransportError($json['keys'] === [] ? 'JWKS response contains no keys' : 'JWKS response contains no usable keys');
         }
-        $this->keys = $map;
-        $this->fetchedAt = ($this->clock)(); // 수명은 적재가 끝난 이 시각부터다(강제 재조회도 다시 시작한다)
+
+        return $map;
     }
 
     /**

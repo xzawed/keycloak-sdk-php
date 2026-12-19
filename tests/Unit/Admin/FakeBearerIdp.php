@@ -76,22 +76,23 @@ trait FakeBearerIdp
     }
 
     /**
-     * A JWT fschmtt's parser (lcobucci) reads — far from expiry; `$jti` tells one grant's token from another's.
+     * A JWT fschmtt's parser (lcobucci) reads — far from expiry unless `$exp` says otherwise; `$jti` tells one grant's token
+     * from another's.
      *
      * @return non-empty-string
      */
-    private static function jwt(string $jti): string
+    private static function jwt(string $jti, int $exp = 4102444800): string
     {
-        $payload = rtrim(strtr(base64_encode('{"exp":4102444800,"jti":"' . $jti . '"}'), '+/', '-_'), '=');
+        $payload = rtrim(strtr(base64_encode('{"exp":' . $exp . ',"jti":"' . $jti . '"}'), '+/', '-_'), '=');
 
         return 'eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.' . $payload . '.c2ln';
     }
 
-    /** The token endpoint mints `$token`; every admin GET answers `$status` with `$body` (`application/json`). */
-    private static function serve(string $token, int $status, string $body): void
+    /** The token endpoint mints `$token` (`expires_in` = `$expiresIn`); every admin GET answers `$status` with `$body` (`application/json`). */
+    private static function serve(string $token, int $status, string $body, int $expiresIn = 300): void
     {
         file_put_contents(self::$dir . '/state.json', json_encode([
-            'body_hex' => bin2hex(json_encode(['access_token' => $token, 'token_type' => 'Bearer', 'expires_in' => 300], JSON_THROW_ON_ERROR)),
+            'body_hex' => bin2hex(json_encode(['access_token' => $token, 'token_type' => 'Bearer', 'expires_in' => $expiresIn], JSON_THROW_ON_ERROR)),
             'admin_hex' => bin2hex($body),
             'admin_type' => 'application/json',
             'admin_status' => $status,

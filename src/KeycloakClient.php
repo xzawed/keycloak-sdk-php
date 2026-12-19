@@ -6,6 +6,7 @@ namespace Xzawed\Keycloak;
 
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Psr7\HttpFactory;
+use Psr\SimpleCache\CacheInterface;
 use Xzawed\Keycloak\Admin\AdminClient;
 use Xzawed\Keycloak\Http\HttpOptions;
 use Xzawed\Keycloak\Jwks\JwksStore;
@@ -26,12 +27,18 @@ final class KeycloakClient
         private readonly AuthClient $authClient,
     ) {}
 
-    public static function create(KeycloakConfig $config): self
+    /**
+     * @param CacheInterface|null $jwksCache Optional PSR-16 cache that shares the JWKS document (public keys only, never
+     *   tokens) between processes — under PHP-FPM, without it the first validation of every request fetches the JWKS.
+     *   ⚠️ The cache is your trust boundary: anyone who can write its entry can plant signing keys. Use a cache only your
+     *   application writes. Details: {@see JwksStore::__construct()}.
+     */
+    public static function create(KeycloakConfig $config, ?CacheInterface $jwksCache = null): self
     {
         $endpoints = new OidcEndpoints($config);
         $guzzle = new GuzzleClient(HttpOptions::guzzle($config));
         $factory = new HttpFactory();
-        $jwks = new JwksStore($endpoints->jwks(), $guzzle, $factory, $config->jwksMinRefetchSeconds);
+        $jwks = new JwksStore($endpoints->jwks(), $guzzle, $factory, $config->jwksMinRefetchSeconds, $jwksCache);
         $validator = new JwtValidator($config, $endpoints, $jwks);
         $auth = new AuthClient($config, $endpoints, $validator, $guzzle);
 
