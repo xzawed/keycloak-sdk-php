@@ -43,7 +43,11 @@ final readonly class KeycloakConfig implements \JsonSerializable
     /** @var list<string> */
     public array $scopes;
 
-    /** @var list<string> Pin of the algorithms allowed for JWT signature verification (default RS256; configurable for ES256/PS256 realms). */
+    /**
+     * @var list<string> Pin of the algorithms allowed for JWT signature verification (default RS256). Each must be one
+     *      `JwtValidator::verifiableSignatureAlgorithms()` returns, exactly cased — otherwise construction throws
+     *      KeycloakConfigError (`unsupported signature algorithm: <name>`).
+     */
     public array $signatureAlgorithms;
 
     /**
@@ -102,6 +106,14 @@ final readonly class KeycloakConfig implements \JsonSerializable
         if ($signatureAlgorithms === []) {
             // 빈 집합은 alg 핀을 무력화한다(핀 없이는 alg 혼동에 노출) — 거부한다.
             throw new KeycloakConfigError('signatureAlgorithms must be non-empty');
+        }
+        // 검증기가 공개 JWK 로 검증하는 이름만 받는다(대소문자 그대로) — 그 밖(`rs256` · `none` · HS* · 오타)은 만들어진 뒤 모든
+        // 토큰을 「algorithm not allowed」 로 거부하는 설정이었다. 처음 걸린 이름을 싣는다 — 소비자가 쓴 설정값이다.
+        $verifiable = JwtValidator::verifiableSignatureAlgorithms();
+        foreach ($signatureAlgorithms as $name) {
+            if (!\in_array($name, $verifiable, true)) {
+                throw new KeycloakConfigError('unsupported signature algorithm: ' . $name);
+            }
         }
         if ($this->jwksMinRefetchSeconds < 0) {
             throw new KeycloakConfigError('jwksMinRefetchSeconds must be >= 0');

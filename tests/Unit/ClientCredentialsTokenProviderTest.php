@@ -14,6 +14,7 @@ use GuzzleHttp\Psr7\{HttpFactory, Response};
 use Xzawed\Keycloak\{KeycloakConfig, OidcEndpoints, ClientCredentialsTokenProvider};
 use Xzawed\Keycloak\Exception\KeycloakAuthError;
 use Xzawed\Keycloak\Exception\KeycloakTransportError;
+use Xzawed\Keycloak\Token\TokenSet;
 
 final class ClientCredentialsTokenProviderTest extends TestCase
 {
@@ -214,5 +215,99 @@ final class ClientCredentialsTokenProviderTest extends TestCase
         self::assertSame('AT', $p->getToken());
         self::assertSame('AT', $p->getToken());
         self::assertSame(1, $http->calls, 'the token was cached');
+    }
+
+    // ── short-lived token — the cache lead is clockSkew only while expires_in > clockSkew, else floor(expires_in / 2).
+    // Before, a token with expires_in <= clockSkew (30) was never cached: every call granted anew. ──
+
+    /** A token endpoint answering `expires_in` = `$expiresIn`, counting grants in `$calls`; access tokens are AT-1, AT-2, … */
+    private static function countingIdp(int $expiresIn, int &$calls): ClientInterface
+    {
+        $calls = 0;
+
+        return new class ($expiresIn, $calls) implements ClientInterface {
+            public function __construct(private readonly int $expiresIn, public int &$calls) {}
+
+            public function sendRequest(RequestInterface $request): ResponseInterface
+            {
+                $this->calls++;
+
+                return new Response(200, ['Content-Type' => 'application/json'], json_encode(
+                    ['access_token' => 'AT-' . $this->calls, 'token_type' => 'Bearer', 'expires_in' => $this->expiresIn],
+                    JSON_THROW_ON_ERROR,
+                ));
+            }
+        };
+    }
+
+    /**
+     * The provider holding `$cached` as if granted earlier — the provider has no clock to inject, so the age of the cached
+     * token is set by its `expiresAt` (= obtained_at + expires_in): `expiresAt - time()` seconds are left.
+     */
+    private function providerHolding(ClientInterface $http, TokenSet $cached): ClientCredentialsTokenProvider
+    {
+        $f = new HttpFactory();
+        $p = new ClientCredentialsTokenProvider($this->config(), new OidcEndpoints($this->config()), $http, $f, $f);
+        (new \ReflectionProperty(ClientCredentialsTokenProvider::class, 'cached'))->setValue($p, $cached);
+
+        return $p;
+    }
+
+    public function testShortLivedTokenCachedAcrossTwoCalls(): void
+    {
+        $calls = 0;
+        $http = self::countingIdp(20, $calls);
+        $f = new HttpFactory();
+        $p = new ClientCredentialsTokenProvider($this->config(), new OidcEndpoints($this->config()), $http, $f, $f);
+        self::assertSame('AT-1', $p->getToken());
+        self::assertSame('AT-1', $p->getToken());
+        self::assertSame(1, $calls, 'expires_in 20 with clockSkew 30 — the lead is 10 s, so the token is cached');
+    }
+
+    public function testShortLivedTokenCachedOnlyUntilItsLead(): void
+    {
+        // expires_in 20 → lead 10: valid until expiresAt - 10. 15 s left → fresh; 9 s left → past the lead, a new grant.
+        $fresh = 0;
+        $p = $this->providerHolding(
+            self::countingIdp(20, $fresh),
+            new TokenSet(accessToken: 'OLD', expiresIn: 20, expiresAt: time() + 15),
+        );
+        self::assertSame('OLD', $p->getToken());
+        self::assertSame(0, $fresh);
+
+        $stale = 0;
+        $p = $this->providerHolding(
+            self::countingIdp(20, $stale),
+            new TokenSet(accessToken: 'OLD', expiresIn: 20, expiresAt: time() + 9),
+        );
+        self::assertSame('AT-1', $p->getToken());
+        self::assertSame(1, $stale);
+    }
+
+    /** @return array<string, array{int}> expires_in longer than clockSkew — 60 (the lead stays 30) and 300 (half would be 150) */
+    public static function longerThanSkew(): array
+    {
+        return ['expires_in 60' => [60], 'expires_in 300' => [300]];
+    }
+
+    #[DataProvider('longerThanSkew')]
+    public function testShortLivedTokenCachedControlLongTokenKeepsTheSkewLead(int $expiresIn): void
+    {
+        // expires_in > clockSkew → the lead stays 30: 35 s left → fresh; 29 s left → a new grant.
+        $fresh = 0;
+        $p = $this->providerHolding(
+            self::countingIdp($expiresIn, $fresh),
+            new TokenSet(accessToken: 'OLD', expiresIn: $expiresIn, expiresAt: time() + 35),
+        );
+        self::assertSame('OLD', $p->getToken());
+        self::assertSame(0, $fresh);
+
+        $stale = 0;
+        $p = $this->providerHolding(
+            self::countingIdp($expiresIn, $stale),
+            new TokenSet(accessToken: 'OLD', expiresIn: $expiresIn, expiresAt: time() + 29),
+        );
+        self::assertSame('AT-1', $p->getToken());
+        self::assertSame(1, $stale);
     }
 }

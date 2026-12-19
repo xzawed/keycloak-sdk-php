@@ -7,6 +7,7 @@ namespace Xzawed\Keycloak\Tests\Unit;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Xzawed\Keycloak\Admin\AdminClient;
+use Xzawed\Keycloak\JwtValidator;
 use Xzawed\Keycloak\KeycloakClient;
 use Xzawed\Keycloak\KeycloakConfig;
 use Xzawed\Keycloak\Exception\KeycloakConfigError;
@@ -68,7 +69,77 @@ final class KeycloakConfigTest extends TestCase
     public function testEmptySignatureAlgorithmsThrows(): void
     {
         $this->expectException(KeycloakConfigError::class);
+        $this->expectExceptionMessageMatches('/\AsignatureAlgorithms must be non-empty\z/');
         new KeycloakConfig(serverUrl: 'http://kc:8080', realm: 'r', clientId: 'c', signatureAlgorithms: []);
+    }
+
+    /**
+     * 설정의 이름이 검증기가 공개 JWK 로 검증하는 alg 가 아니면 생성에서 거부한다(등록부 signature-algorithms-unchecked-at-config).
+     * 수정 전에는 그대로 만들어지고 모든 토큰이 「algorithm not allowed」 로 거부됐다. 대소문자는 정확히 — `rs256` 은 RS256 이 아니다.
+     * `none` 과 HS* 는 어느 환경에서도 집합 밖이다(JWKS 는 공개 키뿐이다). 첫 번째로 집합 밖인 이름을 문구에 싣는다.
+     *
+     * @return iterable<string, array{list<string>, string}>
+     */
+    public static function unsupportedSignatureAlgorithms(): iterable
+    {
+        yield 'lowercase rs256' => [['rs256'], 'rs256'];
+        yield 'none' => [['none'], 'none'];
+        yield 'HS256' => [['HS256'], 'HS256'];
+        yield 'HS384' => [['HS384'], 'HS384'];
+        yield 'HS512' => [['HS512'], 'HS512'];
+        yield 'typo RS265' => [['RS265'], 'RS265'];
+        yield 'ES512 (php-jwt has no ES512)' => [['ES512'], 'ES512'];
+        yield 'PS384 (php-jwt has no PS384)' => [['PS384'], 'PS384'];
+        yield 'empty name' => [[''], ''];
+        yield 'first outside the set is named' => [['RS256', 'rs256', 'none'], 'rs256'];
+        yield 'HS256 next to RS256' => [['RS256', 'HS256'], 'HS256'];
+    }
+
+    /** @param list<string> $algorithms */
+    #[DataProvider('unsupportedSignatureAlgorithms')]
+    public function testUnsupportedSignatureAlgorithmIsRefusedAtConstruction(array $algorithms, string $named): void
+    {
+        try {
+            new KeycloakConfig(serverUrl: 'http://kc:8080', realm: 'r', clientId: 'c', signatureAlgorithms: $algorithms);
+            self::fail('an unsupported signature algorithm must fail config construction');
+        } catch (KeycloakConfigError $e) {
+            self::assertSame('unsupported signature algorithm: ' . $named, $e->getMessage());
+        }
+    }
+
+    /**
+     * 집합은 php-jwt 의 `JWT::$supported_algs` 에서 `none` · HS* 를 뺀 것이고, 이 설치가 검증하지 못하는 둘은 조건부다 —
+     * PS256 은 phpseclib(php-jwt 의 suggest), EdDSA 는 ext-sodium 이 있어야 검증된다(실측: 없으면 모든 PS256 토큰이
+     * 「phpseclib/phpseclib is required for PS256 support」 로 거부됐다). 집합의 모든 원소는 설정이 받는다.
+     */
+    public function testUnsupportedSignatureAlgorithmSetIsWhatTheValidatorVerifies(): void
+    {
+        $expected = ['ES384', 'ES256', 'ES256K', 'RS256', 'RS384', 'RS512'];
+        if (class_exists('\\phpseclib3\\Crypt\\RSA') || class_exists('\\phpseclib4\\Crypt\\RSA')) {
+            $expected[] = 'PS256';
+        }
+        if (\function_exists('sodium_crypto_sign_verify_detached')) {
+            $expected[] = 'EdDSA';
+        }
+        $set = JwtValidator::verifiableSignatureAlgorithms();
+        self::assertEqualsCanonicalizing($expected, $set);
+        foreach ($set as $alg) {
+            $c = new KeycloakConfig(serverUrl: 'http://kc:8080', realm: 'r', clientId: 'c', signatureAlgorithms: [$alg]);
+            self::assertSame([$alg], $c->signatureAlgorithms);
+        }
+        $all = new KeycloakConfig(serverUrl: 'http://kc:8080', realm: 'r', clientId: 'c', signatureAlgorithms: $set);
+        self::assertSame($set, $all->signatureAlgorithms);
+    }
+
+    /** EdDSA 는 이 설치(ext-sodium)에서 검증되므로 받는다 — 없는 설치에서는 집합 밖이라 거부한다. */
+    public function testUnsupportedSignatureAlgorithmVerdictForEdDsaFollowsSodium(): void
+    {
+        if (!\function_exists('sodium_crypto_sign_verify_detached')) {
+            $this->expectException(KeycloakConfigError::class);
+            $this->expectExceptionMessageMatches('/\Aunsupported signature algorithm: EdDSA\z/');
+        }
+        $c = new KeycloakConfig(serverUrl: 'http://kc:8080', realm: 'r', clientId: 'c', signatureAlgorithms: ['EdDSA']);
+        self::assertSame(['EdDSA'], $c->signatureAlgorithms);
     }
     public function testToStringMasksSecret(): void
     {

@@ -51,6 +51,31 @@ final class JwtValidator
     /** id_token 의 페이로드 `typ` — Keycloak 26.6 이 모든 id_token 에 싣는 값이고, validateIdToken() 이 받는 유일한 값이다. */
     private const ID_TOKEN_TYPE = 'ID';
 
+    /**
+     * The signature algorithms this validator verifies with a public JWK, exactly cased — what `KeycloakConfig` accepts in
+     * `signatureAlgorithms`. It is php-jwt's own `JWT::$supported_algs` minus `none` and every `HS*` (a JWKS holds public
+     * keys only), and minus the two this installation cannot verify: `PS256` needs phpseclib (php-jwt's suggest — without it
+     * every PS256 token was refused, measured) and `EdDSA` needs ext-sodium.
+     *
+     * @internal read by KeycloakConfig; not part of the public API
+     *
+     * @return list<string>
+     */
+    public static function verifiableSignatureAlgorithms(): array
+    {
+        $algorithms = [];
+        foreach (array_keys(FbJwt::$supported_algs) as $alg) {
+            $unverifiable = $alg === 'none' || str_starts_with($alg, 'HS')
+                || ($alg === 'PS256' && !class_exists('\\phpseclib4\\Crypt\\RSA') && !class_exists('\\phpseclib3\\Crypt\\RSA'))
+                || ($alg === 'EdDSA' && !\function_exists('sodium_crypto_sign_verify_detached'));
+            if (!$unverifiable) {
+                $algorithms[] = $alg;
+            }
+        }
+
+        return $algorithms;
+    }
+
     public function __construct(
         private readonly KeycloakConfig $config,
         private readonly OidcEndpoints $endpoints,

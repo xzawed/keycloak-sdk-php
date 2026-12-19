@@ -19,6 +19,7 @@ use Xzawed\Keycloak\Jwks\JwksStore;
 use Xzawed\Keycloak\JwtValidator;
 use Xzawed\Keycloak\KeycloakConfig;
 use Xzawed\Keycloak\OidcEndpoints;
+use Xzawed\Keycloak\Tests\Support\UncheckedSignatureAlgorithms;
 
 final class JwtValidatorTest extends TestCase
 {
@@ -721,6 +722,61 @@ final class JwtValidatorTest extends TestCase
         self::assertIsInt($vt->expiresAt);
     }
 
+    /**
+     * 설정이 받는 집합(JwtValidator::verifiableSignatureAlgorithms)의 모든 원소가 진짜 토큰을 검증한다 — 집합이 검증기가 실제로
+     * 검증하는 것보다 넓으면(설정은 받고 모든 토큰은 거부) 여기서 운다. 키는 alg 없는 JWK 다(php-jwt 가 토큰의 alg 를 쓴다).
+     */
+    public function testUnsupportedSignatureAlgorithmSetMembersEachVerifyARealToken(): void
+    {
+        $b64u = static fn (string $s): string => rtrim(strtr(base64_encode($s), '+/', '-_'), '=');
+        $ec = static function (string $curve, string $crv) use ($b64u): array {
+            $k = openssl_pkey_new(['curve_name' => $curve, 'private_key_type' => OPENSSL_KEYTYPE_EC]);
+            self::assertNotFalse($k);
+            self::assertTrue(openssl_pkey_export($k, $priv));
+            $details = openssl_pkey_get_details($k);
+            self::assertIsArray($details);
+            self::assertIsArray($details['ec']);
+            self::assertIsString($details['ec']['x']);
+            self::assertIsString($details['ec']['y']);
+
+            return [$priv, ['kty' => 'EC', 'kid' => 'test-kid', 'crv' => $crv, 'x' => $b64u($details['ec']['x']), 'y' => $b64u($details['ec']['y'])]];
+        };
+        $rsaJwk = $this->key['jwk'];
+        unset($rsaJwk['alg']);
+        $verified = [];
+        foreach (JwtValidator::verifiableSignatureAlgorithms() as $alg) {
+            [$priv, $jwk] = match ($alg) {
+                'RS256', 'RS384', 'RS512', 'PS256' => [$this->key['priv'], $rsaJwk],
+                'ES256' => $ec('prime256v1', 'P-256'),
+                'ES384' => $ec('secp384r1', 'P-384'),
+                'ES256K' => $ec('secp256k1', 'secp256k1'),
+                'EdDSA' => (static function () use ($b64u): array {
+                    $pair = sodium_crypto_sign_keypair();
+
+                    return [base64_encode(sodium_crypto_sign_secretkey($pair)),
+                        ['kty' => 'OKP', 'kid' => 'test-kid', 'crv' => 'Ed25519', 'x' => $b64u(sodium_crypto_sign_publickey($pair))]];
+                })(),
+                default => self::fail("no signer for {$alg} — the set grew past what this test signs"),
+            };
+            self::assertIsString($priv);
+            $cfg = new KeycloakConfig(serverUrl: 'https://kc:8080', realm: 'it-realm', clientId: 'it-client', signatureAlgorithms: [$alg]);
+            $http = new class ($jwk) implements ClientInterface {
+                /** @param array<string,mixed> $jwk */
+                public function __construct(private array $jwk) {}
+
+                public function sendRequest(RequestInterface $r): ResponseInterface
+                {
+                    return new Response(200, [], json_encode(['keys' => [$this->jwk]], JSON_THROW_ON_ERROR));
+                }
+            };
+            $store = new JwksStore('https://kc:8080/realms/it-realm/protocol/openid-connect/certs', $http, new HttpFactory());
+            $token = FbJwt::encode($this->goodClaims(), $priv, $alg, 'test-kid');
+            $verified[$alg] = (new JwtValidator($cfg, new OidcEndpoints($cfg), $store))->validate($token)->subject;
+        }
+        self::assertNotSame([], $verified);
+        self::assertSame(array_fill_keys(array_keys($verified), 's1'), $verified);
+    }
+
     public function testRejectsUnsupportedJwksKeyKty(): void
     {
         $cfg = new KeycloakConfig(serverUrl: 'https://kc:8080', realm: 'it-realm', clientId: 'it-client');
@@ -741,15 +797,19 @@ final class JwtValidatorTest extends TestCase
         $validator->validate($this->sign($this->goodClaims()));
     }
 
-    /** @param list<array<string,mixed>> $keys */
+    /**
+     * HS256 을 허용한 설정 — KeycloakConfig 는 HS* 를 생성에서 거부하므로(testUnsupportedSignatureAlgorithmIsRefusedAtConstruction)
+     * 생성자를 거치지 않은 사본에 핀을 넣는다. 검증기 자신의 HS 거부(심층 방어)를 설정과 떼어 재는 자리다.
+     *
+     * @param list<array<string,mixed>> $keys
+     */
     private function hsAllowedValidator(array $keys): JwtValidator
     {
-        $cfg = new KeycloakConfig(
-            serverUrl: 'https://kc:8080',
-            realm: 'it-realm',
-            clientId: 'it-client',
-            signatureAlgorithms: ['RS256', 'HS256'],
+        $cfg = UncheckedSignatureAlgorithms::on(
+            new KeycloakConfig(serverUrl: 'https://kc:8080', realm: 'it-realm', clientId: 'it-client'),
+            ['RS256', 'HS256'],
         );
+        self::assertSame(['RS256', 'HS256'], $cfg->signatureAlgorithms);
         $http = new class ($keys) implements ClientInterface {
             /** @param list<array<string,mixed>> $keys */
             public function __construct(private array $keys) {}

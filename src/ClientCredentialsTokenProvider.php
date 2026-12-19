@@ -53,11 +53,23 @@ final class ClientCredentialsTokenProvider implements TokenProvider
 
     public function getToken(): string
     {
-        if ($this->cached !== null && !$this->cached->isExpired(skew: $this->config->clockSkew)) {
+        if ($this->cached !== null && !$this->cached->isExpired(skew: $this->lead($this->cached))) {
             return $this->cached->accessToken;
         }
         $this->cached = $this->fetch();
         return $this->cached->accessToken;
+    }
+
+    /**
+     * How long before its expiry a cached token is replaced: `clockSkew` while `expires_in` is longer, else half of
+     * `expires_in` (whole seconds) — with `clockSkew` alone a token living no longer than it was never cached, and every
+     * call granted anew. No `expires_in` (`expiresAt` null) is always expired, whatever the lead.
+     */
+    private function lead(TokenSet $token): int
+    {
+        $skew = $this->config->clockSkew;
+
+        return $token->expiresIn <= 0 || $token->expiresIn > $skew ? $skew : intdiv($token->expiresIn, 2);
     }
 
     private function fetch(): TokenSet

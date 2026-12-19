@@ -10,6 +10,7 @@ use Xzawed\Keycloak\Exception\KeycloakAuthError;
 use Xzawed\Keycloak\Exception\TokenValidationError;
 use Xzawed\Keycloak\KeycloakClient;
 use Xzawed\Keycloak\KeycloakConfig;
+use Xzawed\Keycloak\Tests\Support\UncheckedSignatureAlgorithms;
 use Xzawed\Keycloak\Token\AuthorizationRequest;
 
 /**
@@ -349,15 +350,20 @@ final class CodeExchangeIT extends TestCase
         array $scopes = ['openid'],
         ?string $expectedAudience = null,
     ): KeycloakClient {
-        return KeycloakClient::create(new KeycloakConfig(
+        // HS* 는 KeycloakConfig 가 생성에서 거부한다 — 검증기 자신의 HS 거부(심층 방어)를 실서버로 재는 칸만 검사를 거치지
+        // 않은 사본으로 핀을 연다(hs256Pins 의 「HS256 allowed」).
+        $checked = array_values(array_filter($algorithms, static fn (string $a): bool => !str_starts_with($a, 'HS')));
+        $config = new KeycloakConfig(
             serverUrl: self::$baseUrl,
             realm: 'it-realm',
             clientId: $clientId,
             clientSecret: self::WEB_CLIENT_SECRETS[$clientId],
             scopes: $scopes,
-            signatureAlgorithms: $algorithms,
+            signatureAlgorithms: $checked,
             expectedAudience: $expectedAudience,
-        ));
+        );
+
+        return KeycloakClient::create($checked === $algorithms ? $config : UncheckedSignatureAlgorithms::on($config, $algorithms));
     }
 
     /**
