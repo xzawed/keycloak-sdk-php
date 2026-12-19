@@ -40,6 +40,9 @@ use Xzawed\Keycloak\Token\ValidatedToken;
  */
 final class AuthClient
 {
+    /** Only selects the provider's >=20 behaviour (its scope/logout branches, both bypassed here) — unrelated to `adminServerVersion`. */
+    private const PROVIDER_VERSION = '26.0.0';
+
     private PkceKeycloakProvider $provider;
 
     /**
@@ -64,7 +67,7 @@ final class AuthClient
             'clientId' => $config->clientId,
             'clientSecret' => $config->clientSecret ?? '',
             'redirectUri' => $config->redirectUri ?? '',
-            'version' => '26.0.0',   // >=20 → openid 스코프, >=18 → logout id_token_hint
+            'version' => self::PROVIDER_VERSION,
         ], ['httpClient' => $http]);
     }
 
@@ -238,7 +241,7 @@ final class AuthClient
         try {
             $response = $this->http->request('POST', $this->endpoints->introspection(), [
                 'headers' => ['Authorization' => 'Basic ' . $basic, 'Content-Type' => 'application/x-www-form-urlencoded'],
-                'form_params' => ['token' => $token, 'token_type_hint' => 'access_token'],
+                'form_params' => ['token' => $token],   // 힌트 없음 — 다른 여덟과 같다(RFC 7662 §2.1: 선택)
                 'sink' => $sink,
             ]);
         } catch (ConnectException $e) {

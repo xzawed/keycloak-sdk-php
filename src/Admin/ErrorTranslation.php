@@ -45,7 +45,10 @@ use Xzawed\Keycloak\Internal\TokenResponseCap;
  * it has the `OAuthErrorCode` shape). The input the facade sends (representations, search criteria) is hidden by each
  * resource method with `#[\SensitiveParameter]` — identifiers that go into the path remain visible, as the cause's URL does.
  *
- * ⚠️ fschmtt 0.44 wraps **every** failure of the version detection it runs first on each resource access made before the
+ * ⚠️ The facade `AdminClient` builds passes `adminServerVersion` (`Builder::withVersion()`), so fschmtt never detects the
+ * version there and what follows does not apply to it. It applies to a resource constructed directly on a consumer's
+ * `Keycloak` built without `withVersion()` (the resource constructors are public — `AdminFacadeErrorLeakTest` drives them):
+ * fschmtt 0.44 wraps **every** failure of the version detection it runs first on each resource access made before the
  * version is known (`GET /admin/serverinfo` — the first admin token grant happens there) in a
  * `VersionDetectionException` and attaches it as the cause (`Keycloak::fetchVersion`). While wrapped, a token-grant 401,
  * a transport failure and a cap rejection fell through to the bottom net (#750: "admin request failed unexpectedly",
@@ -162,9 +165,10 @@ final class ErrorTranslation
      * array of JSON objects for a list read, an object for a get read — `AdminResponseBody::shaped`); any other is the
      * `not json` error.
      *
-     * fschmtt's version detection (`GET /admin/serverinfo`) runs on the first resource access, so `$detectVersion` (the
-     * resource's `Keycloak::getVersion(...)`) runs first, outside the shaped scope: the version is then cached and `$fn`'s
-     * resource access sends nothing.
+     * `$detectVersion` is the resource's `Keycloak::getVersion(...)`. On the facade `AdminClient` builds it sends nothing
+     * (the version is pinned — `adminServerVersion`). On a consumer's `Keycloak` built without `withVersion()`, fschmtt's
+     * version detection (`GET /admin/serverinfo`) runs on the first resource access, so it runs here first, outside the
+     * shaped scope: the version is then cached and `$fn`'s resource access sends nothing.
      *
      * ⚠️ `$detectVersion` is bound to the fschmtt client, which holds the credentials and the admin token — as a trace
      * argument of the SDK exception it printed them (`AdminFacadeErrorLeakTest`); `$fn` for the same reason as `call()`.

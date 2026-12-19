@@ -38,6 +38,20 @@ final class AuthMappingTest extends TestCase
         self::assertSame('alice', $ir->username);
     }
 
+    /**
+     * The introspection form carries the token and nothing else — no `token_type_hint`, as in the other eight SDKs
+     * (RFC 7662 §2.1: the hint is optional; a wrong `access_token` hint on a refresh token only slows the server's lookup).
+     */
+    public function testIntrospectNoHintSendsOnlyTheToken(): void
+    {
+        $mock = new MockHandler([new Response(200, ['Content-Type' => 'application/json'], '{"active":true}')]);
+        self::client($mock)->introspect('some-token');
+        $request = $mock->getLastRequest();
+        self::assertNotNull($request);
+        parse_str((string) $request->getBody(), $form);
+        self::assertSame(['token' => 'some-token'], $form);
+    }
+
     public function testCreateAuthorizationRequestUsesPkceS256(): void
     {
         $cfg = new KeycloakConfig(serverUrl: 'http://kc:8080', realm: 'it-realm', clientId: 'it-client', clientSecret: 's', redirectUri: 'http://app/cb');
