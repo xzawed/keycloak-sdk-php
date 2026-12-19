@@ -19,7 +19,7 @@ use Psr\Http\Message\ResponseInterface;
  * call until it expired — measured: after a 401 the next facade call sent the same token, one grant in all.
  *
  * ⚠️ The 401 call itself still fails as before — no retry, nothing resent. Only a facade call drops the token
- * (`AdminResponseBody::inFacadeCall`, with its process-wide caveat); a `raw()` request is fschmtt's own business, and the
+ * (`AdminResponseBody::inFacadeCall`, judged on the sending call stack); a `raw()` request is fschmtt's own business, and the
  * token grant's failure is the auth error (`isTokenRequest`).
  *
  * @internal §4 — this type does not leave the facade.
