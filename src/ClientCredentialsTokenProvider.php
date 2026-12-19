@@ -74,12 +74,17 @@ final class ClientCredentialsTokenProvider implements TokenProvider
 
     private function fetch(): TokenSet
     {
-        $body = http_build_query([
+        // scope 는 `AuthClient::clientCredentialsToken()` 과 같은 규칙이다 — 설정한 scopes 가 없으면([]) 매개변수째 보내지
+        // 않는다(등록부 client-credentials-implemented-twice · `ClientCredentialsParityTest`). 예전에는 `scope=` 를 보냈다.
+        $params = [
             'grant_type' => 'client_credentials',
             'client_id' => $this->config->clientId,
             'client_secret' => $this->config->clientSecret ?? '',
-            'scope' => implode(' ', $this->config->scopes),
-        ]);
+        ];
+        if ($this->config->scopes !== []) {
+            $params['scope'] = implode(' ', $this->config->scopes);
+        }
+        $body = http_build_query($params);
         $request = $this->requestFactory->createRequest('POST', $this->endpoints->token())
             ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
             ->withBody($this->streamFactory->createStream($body));
