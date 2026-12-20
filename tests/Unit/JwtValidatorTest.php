@@ -152,6 +152,25 @@ final class JwtValidatorTest extends TestCase
         self::assertSame('', $vt->subject);
     }
 
+    // 검증마다 JWK 를 다시 읽지 않는다(등록부 audit-1218-reparse) — 같은 JWK 는 같은 Key 객체, 내용이 바뀐 같은 kid 는 다시
+    // 읽는다(회전 · 재조회). 두 번 검증한 뒤에도 그 kid 의 Key 는 처음 읽은 그 객체다.
+    public function testJwkParsedOncePerKeyContent(): void
+    {
+        $v = $this->validator();
+        $keyFor = new \ReflectionMethod($v, 'keyFor');
+        $jwk = $this->key['jwk'];
+        $first = $keyFor->invoke($v, 'test-kid', $jwk, 'RS256');
+        self::assertSame($first, $keyFor->invoke($v, 'test-kid', $jwk, 'RS256'));
+
+        $v->validate($this->sign($this->goodClaims()));
+        $v->validate($this->sign($this->goodClaims()));
+        self::assertSame($first, $keyFor->invoke($v, 'test-kid', $jwk, 'RS256'));
+
+        $rotated = $jwk;
+        $rotated['e'] = 'AQAB' === $jwk['e'] ? 'Aw' : 'AQAB';
+        self::assertNotSame($first, $keyFor->invoke($v, 'test-kid', $rotated, 'RS256'));
+    }
+
     public function testValidTokenPasses(): void
     {
         $vt = $this->validator()->validate($this->sign($this->goodClaims()));

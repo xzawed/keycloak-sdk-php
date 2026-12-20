@@ -7,6 +7,7 @@ namespace Xzawed\Keycloak;
 use Firebase\JWT\BeforeValidException;
 use Firebase\JWT\JWK;
 use Firebase\JWT\JWT as FbJwt;
+use Firebase\JWT\Key;
 use Xzawed\Keycloak\Exception\KeycloakConfigError;
 use Xzawed\Keycloak\Exception\SanitizedCause;
 use Xzawed\Keycloak\Exception\TokenValidationError;
@@ -75,6 +76,18 @@ final class JwtValidator
 
         return $algorithms;
     }
+
+    /**
+     * 읽은 키 — `"{alg}\0{kid}"` → [그 JWK, firebase Key]. ⚠️ `JWK::parseKey` 는 RSA 키 하나에 PEM 조립 + openssl 적재로
+     * 수백 µs 다(실측 ≈ 320 µs — 서명 검증보다 크다). 같은 JWK 를 다시 받으면 다시 읽지 않는다. 판정은 JWK 배열 전체의
+     * 같음이라 회전 · 재조회로 내용이 바뀐 키는 다시 읽는다. 담기는 kid 는 JWKS 에 실재하는 것뿐이고(못 찾으면 그 전에
+     * 거부), 상한에 닿으면 비운다.
+     *
+     * @var array<string, array{0: array<mixed>, 1: Key}>
+     */
+    private array $parsedKeys = [];
+
+    private const PARSED_KEYS_MAX = 16;
 
     public function __construct(
         private readonly KeycloakConfig $config,
@@ -196,10 +209,7 @@ final class JwtValidator
         FbJwt::$leeway = $this->config->clockSkew;
         try {
             try {
-                $key = JWK::parseKey($jwk, $alg);
-                if ($key === null) {
-                    throw new TokenValidationError('unusable JWKS key');
-                }
+                $key = $this->keyFor($kid, $jwk, $alg);
                 $payload = FbJwt::decode($jwt, $key);
             } catch (TokenValidationError $e) {
                 throw $e; // 우리 자신의 예외 — 재래핑하지 않는다.
@@ -245,6 +255,26 @@ final class JwtValidator
             issuedAt: isset($claims['iat']) ? self::toInt($claims['iat']) : null,
             claims: $claims,
         );
+    }
+
+    /** @param array<mixed> $jwk */
+    private function keyFor(#[\SensitiveParameter] string $kid, array $jwk, string $alg): Key
+    {
+        $slot = $alg . "\0" . $kid;
+        $hit = $this->parsedKeys[$slot] ?? null;
+        if ($hit !== null && $hit[0] === $jwk) {
+            return $hit[1];
+        }
+        $key = JWK::parseKey($jwk, $alg);
+        if ($key === null) {
+            throw new TokenValidationError('unusable JWKS key');
+        }
+        if (count($this->parsedKeys) >= self::PARSED_KEYS_MAX) {
+            $this->parsedKeys = [];
+        }
+        $this->parsedKeys[$slot] = [$jwk, $key];
+
+        return $key;
     }
 
     /** @return array<string,mixed> */
