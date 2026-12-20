@@ -53,7 +53,10 @@ final class AuthClient
      *   (league/oauth2-client authenticates the client in the body) and logout carry the `client_secret` in it, next to
      *   the authorization code and PKCE `code_verifier` or the `refresh_token`; introspection carries the token being
      *   introspected. Guzzle drops `Authorization` on a cross-origin redirect, not the body. Pass a client built with
-     *   `['allow_redirects' => false]`, as `KeycloakClient::create()` does.
+     *   `['allow_redirects' => false]`, as `KeycloakClient::create()` does. ⚠️ With the curl handler, a POST that meets a
+     *   reused connection broken before any response byte is sent again — a processed code exchange, refresh or logout
+     *   reaches the server twice. `KeycloakClient::create()` sends every POST on a fresh connection
+     *   (`CURLOPT_FRESH_CONNECT`); a client you build yourself needs the same.
      */
     public function __construct(
         private readonly KeycloakConfig $config,

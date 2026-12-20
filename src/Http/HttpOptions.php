@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Xzawed\Keycloak\Http;
 
+use GuzzleHttp\HandlerStack;
+use Psr\Http\Message\RequestInterface;
 use Xzawed\Keycloak\KeycloakConfig;
 
 /**
@@ -34,5 +36,31 @@ final class HttpOptions
             // Java·Kotlin·Go·.NET·Rust·Ruby와 동형. authorization-code의 redirect_uri와는 무관하다.
             'allow_redirects' => false,
         ];
+    }
+
+    /**
+     * The handler stack for every Guzzle client the SDK creates: Guzzle's default stack plus one middleware that sends
+     * every POST on a fresh connection (`CURLOPT_FRESH_CONNECT`). GET, PUT and DELETE keep reusing idle connections.
+     *
+     * ⚠️ Why: when a reused connection breaks before any response byte, libcurl sends the request again on a new
+     * connection, whatever the method (measured 2026-12-20, curl 8.23.0). With no response byte the server may already
+     * have processed it, so a code exchange, a rotating refresh, a logout or an admin create ran twice. On a fresh
+     * connection curl does not resend (cURL error 52) — the call fails with a transport error instead, as in the
+     * other eight SDKs (`ReusedConnectionPostTest`). Without ext-curl Guzzle's stream handler opens a connection per
+     * request anyway, and the option is ignored.
+     */
+    public static function stack(): HandlerStack
+    {
+        $stack = HandlerStack::create();
+        $stack->push(static fn (callable $next): \Closure => static function (RequestInterface $request, array $options) use ($next) {
+            if ($request->getMethod() === 'POST') {
+                $curl = is_array($options['curl'] ?? null) ? $options['curl'] : [];
+                $options['curl'] = [\CURLOPT_FRESH_CONNECT => true] + $curl;
+            }
+
+            return $next($request, $options);
+        }, 'post_fresh_connect');
+
+        return $stack;
     }
 }
