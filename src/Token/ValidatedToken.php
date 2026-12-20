@@ -7,6 +7,7 @@ namespace Xzawed\Keycloak\Token;
 final readonly class ValidatedToken
 {
     /**
+     * @param string              $subject the `sub` claim; '' when the token carries none
      * @param list<string>        $audience
      * @param array<string,mixed> $claims
      */

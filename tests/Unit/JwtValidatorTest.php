@@ -139,6 +139,19 @@ final class JwtValidatorTest extends TestCase
         return ['typ' => 'ID'] + $this->goodClaims();
     }
 
+    /**
+     * sub 없는 토큰도 통과하고 subject 는 '' 이다 — 부재 표현은 언어마다 갈린다(java · kotlin · python · ruby 는
+     * null/None/nil, 나머지 다섯은 ""). 통일은 공개 표면 변경이라 cross-language-surface-divergence 가 소유한다.
+     */
+    public function testSubAbsentTokenValidatesWithEmptySubject(): void
+    {
+        $claims = $this->goodClaims();
+        unset($claims['sub']);
+        $vt = $this->validator()->validate($this->sign($claims));
+        self::assertArrayNotHasKey('sub', $vt->claims);
+        self::assertSame('', $vt->subject);
+    }
+
     public function testValidTokenPasses(): void
     {
         $vt = $this->validator()->validate($this->sign($this->goodClaims()));
