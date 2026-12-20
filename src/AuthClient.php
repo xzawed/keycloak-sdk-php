@@ -97,12 +97,11 @@ final class AuthClient
             $options['redirect_uri'] = $redirectUri;
         }
         $url = $this->provider->getAuthorizationUrl($options);
-        $verifier = $this->provider->getPkceCode();
 
         return new AuthorizationRequest(
             url: $url,
             state: $this->provider->getState(),
-            codeVerifier: (string) $verifier,
+            codeVerifier: $this->provider->takePkceCode(),   // provider 에 남기지 않는다 — 그 docblock
             nonce: $nonce,
         );
     }
@@ -125,8 +124,9 @@ final class AuthClient
         ?string $expectedNonce = null,
         ?string $redirectUri = null,
     ): TokenSet {
-        $this->provider->setPkceCode($codeVerifier);
-        $options = ['code' => $code];
+        // verifier 는 이 요청의 옵션이다 — provider 에 두면 league 가 뒤따르는 모든 그랜트에 싣는다(`PkceKeycloakProvider::takePkceCode`).
+        // 빈 값은 싣지 않는다 — provider 에 둘 때 league 의 `!empty` 규칙 그대로다.
+        $options = $codeVerifier === '' ? ['code' => $code] : ['code' => $code, 'code_verifier' => $codeVerifier];
         // ⚠️ 인가 때 쓴 값과 **같아야** 한다(RFC 6749 §4.1.3) — 다르면 Keycloak이 거부한다.
         // null일 때 키를 넣지 않는 이유는 createAuthorizationRequest()와 같다(상류 폴백 보존).
         if ($redirectUri !== null) {
@@ -372,7 +372,7 @@ final class AuthClient
         // 이 부여가 보낸 비밀(client secret · PKCE verifier · refresh token · code) — 되울린 `error` 가 이것과 겹치면 코드가
         // 아니다(`OAuthErrorCode`). ⚠️ try 앞에서 모은다 — 오류 분기에 줄을 더하면 그 분기를 치지 않는 통합 실행의 경계
         // 커버리지(줄 하한)가 준다.
-        $sent = array_values(array_filter([$this->config->clientSecret, $this->provider->getPkceCode(), $options['refresh_token'] ?? null, $options['code'] ?? null], \is_string(...)));
+        $sent = array_values(array_filter([$this->config->clientSecret, $options['code_verifier'] ?? null, $options['refresh_token'] ?? null, $options['code'] ?? null], \is_string(...)));
         try {
             $token = $this->provider->getAccessToken($grant, $options);
         } catch (IdentityProviderException $e) {

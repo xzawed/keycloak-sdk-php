@@ -360,10 +360,12 @@ final class AuthorizationRedirectUriTest extends TestCase
         self::assertSame(self::NOT_ABSOLUTE, self::refusal(fn () => $auth->createAuthorizationRequest('cb')));
         self::assertNull(self::providerField($auth, 'state'));
         self::assertNull(self::providerField($auth, 'pkceCode'));
-        // 대조 — 받아들인 요청은 둘을 남긴다(위 null 이 「읽는 법이 틀렸다」가 아니다).
-        $auth->createAuthorizationRequest('https://app/cb');
+        // 대조 — 받아들인 요청은 state 를 남긴다(위 null 이 「읽는 법이 틀렸다」가 아니다). PKCE verifier 는 만들어 호출자에게 넘기고
+        // provider 에는 남기지 않는다 — league 가 남은 verifier 를 모든 그랜트에 싣는다(testStalePkceVerifierIsNotSentByTheNextGrant).
+        $request = $auth->createAuthorizationRequest('https://app/cb');
         self::assertIsString(self::providerField($auth, 'state'));
-        self::assertIsString(self::providerField($auth, 'pkceCode'));
+        self::assertNotSame('', $request->codeVerifier);
+        self::assertNull(self::providerField($auth, 'pkceCode'));
     }
 
     /** null 은 config 값이다 — 그 값도 같은 규칙으로 본다(생성자가 이미 봤다). */

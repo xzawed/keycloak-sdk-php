@@ -125,6 +125,58 @@ final class AuthClientRedirectUriTest extends TestCase
         self::assertArrayNotHasKey('code_verifier', $params, 'logoutUrl() left a PKCE verifier in the provider');
     }
 
+    // ── 묵은 PKCE verifier(등록부 audit-1218-hidden-behaviour) — league 는 provider 에 verifier 가 남아 있으면 **모든** 그랜트에
+    // `code_verifier` 로 싣는다(`AbstractProvider::getAccessToken`). createAuthorizationRequest() 가 만든 verifier(아직 교환되지 않은
+    // 사용자 인가의 비밀)와 exchangeCode() 가 넘겨받은 verifier 가 다음 client_credentials · refresh 본문에 실려 나갔다. ──
+
+    /** @return iterable<string, array{string, string}> */
+    public static function stalePkceVerifierRows(): iterable
+    {
+        // [앞선 호출, 뒤따르는 그랜트]
+        yield 'authorization request → client_credentials' => ['authorize', 'client_credentials'];
+        yield 'authorization request → refresh' => ['authorize', 'refresh_token'];
+        yield 'code exchange → client_credentials' => ['exchange', 'client_credentials'];
+        yield 'code exchange → refresh' => ['exchange', 'refresh_token'];
+    }
+
+    #[DataProvider('stalePkceVerifierRows')]
+    public function testStalePkceVerifierIsNotSentByTheNextGrant(string $before, string $grant): void
+    {
+        $auth = $this->auth();
+        if ($before === 'authorize') {
+            $auth->createAuthorizationRequest();
+        } else {
+            $auth->exchangeCode('the-code', 'the-verifier');
+        }
+        $grant === 'refresh_token' ? $auth->refresh('the-refresh-token') : $auth->clientCredentialsToken();
+
+        self::assertInstanceOf(RequestInterface::class, $this->sent, '토큰 요청이 나가지 않았다');
+        parse_str((string) $this->sent->getBody(), $params);
+        self::assertSame($grant, $params['grant_type'] ?? null);
+        self::assertArrayNotHasKey('code_verifier', $params, 'a PKCE verifier from an earlier call rode on a ' . $grant . ' request');
+    }
+
+    /** 교환은 넘겨받은 verifier 를 싣는다 — 그 사이 다른 인가 요청이 만든 verifier 가 아니다. */
+    public function testStalePkceVerifierExchangeSendsTheGivenVerifier(): void
+    {
+        $auth = $this->auth();
+        $auth->createAuthorizationRequest();
+        $auth->exchangeCode('the-code', 'the-verifier');
+
+        self::assertSame('the-verifier', $this->bodyParam('code_verifier'));
+    }
+
+    /** 빈 verifier 는 싣지 않는다 — provider 에 둘 때의 league 규칙(`!empty`) 그대로다(Grok 레그 지목 · 옵션으로 옮기며 바뀌지 않게). */
+    public function testStalePkceVerifierEmptyIsNotSent(): void
+    {
+        $this->auth()->exchangeCode('the-code', '');
+
+        self::assertInstanceOf(RequestInterface::class, $this->sent, '토큰 요청이 나가지 않았다');
+        parse_str((string) $this->sent->getBody(), $params);
+        self::assertSame('authorization_code', $params['grant_type'] ?? null);
+        self::assertArrayNotHasKey('code_verifier', $params);
+    }
+
     private function queryParam(string $url, string $name): string
     {
         $qs = parse_url($url, PHP_URL_QUERY);

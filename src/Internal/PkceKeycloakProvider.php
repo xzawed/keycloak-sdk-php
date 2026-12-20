@@ -29,6 +29,20 @@ final class PkceKeycloakProvider extends Keycloak
     }
 
     /**
+     * The verifier the last `getAuthorizationUrl()` made, removed from this provider. ⚠️ league puts a verifier left here on
+     * **every** grant as `code_verifier` (`AbstractProvider::getAccessToken`) — a pending user authorization's verifier rode
+     * on the next client_credentials and refresh requests. So none stays here: the authorization request hands it to its
+     * caller, and the code exchange sends its own as a request option (`AuthClient::exchangeCode`).
+     */
+    public function takePkceCode(): string
+    {
+        $verifier = (string) $this->pkceCode;
+        $this->pkceCode = null;
+
+        return $verifier;
+    }
+
+    /**
      * ⚠️ Upstream builds its token · authorization · logout URLs itself as `authServerUrl . '/realms/' . realm` — the raw
      * realm, so `a/b` went out as two segments and Guzzle folded `%2e%2e` away (`POST /protocol/openid-connect/token`,
      * `RealmIssuerSegmentTest`). They hang off the same issuer as `OidcEndpoints` (`RealmSegment`).
