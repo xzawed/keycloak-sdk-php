@@ -14,6 +14,7 @@ use Xzawed\Keycloak\Exception\KeycloakException;
 use Xzawed\Keycloak\Exception\KeycloakTransportError;
 use Xzawed\Keycloak\Exception\SanitizedCause;
 use Xzawed\Keycloak\Exception\TokenValidationError;
+use Xzawed\Keycloak\Internal\ClientAssertion;
 use Xzawed\Keycloak\Internal\ClientSecret;
 use Xzawed\Keycloak\Internal\JsonMembers;
 use Xzawed\Keycloak\Internal\LogoutAnswer;
@@ -245,7 +246,7 @@ final class AuthClient
         // ⚠️ 갈래를 한 줄 식으로 둔다 — 이 파일은 통합으로만 재는 경계라 실서버가 안 밟는 갈래 줄이 통합 하한을 깎는다.
         $secret = ClientSecret::of($this->config);
         $headers = ['Content-Type' => 'application/x-www-form-urlencoded'] + ($secret === null ? [] : ['Authorization' => 'Basic ' . base64_encode(rawurlencode($this->config->clientId) . ':' . rawurlencode($secret))]);
-        $form = ['token' => $token] + ($secret === null ? ['client_id' => $this->config->clientId] : []);   // 힌트 없음 — 다른 여덟과 같다(RFC 7662 §2.1: 선택)
+        $form = ['token' => $token] + ($secret === null ? ['client_id' => $this->config->clientId] : []) + ClientAssertion::fields($this->config, $this->endpoints->issuer());   // 힌트 없음 — 다른 여덟과 같다(RFC 7662 §2.1: 선택). private_key_jwt 면 새 assertion
         // 응답 본문은 상한까지만 받고 한 번만 읽는다 — 싱크가 전송을 끊고 판독기가 판정한다(`TokenResponseCap`).
         $sink = TokenResponseCap::sink();
         try {
@@ -335,7 +336,7 @@ final class AuthClient
         // 같은 싱크로 상한까지만 받고 판독기로 판정한다(`TokenResponseCap`) — 넘으면 상태와 무관하게 실패다.
         // 시크릿이 없으면(공개 · tls_client_auth) `client_secret` 키째 보내지 않는다 — `client_id` 만(`ClientSecret`).
         $secret = ClientSecret::of($this->config);
-        $form = ['client_id' => $this->config->clientId] + ($secret === null ? [] : ['client_secret' => $secret]) + ['refresh_token' => $refreshToken];
+        $form = ['client_id' => $this->config->clientId] + ($secret === null ? [] : ['client_secret' => $secret]) + ['refresh_token' => $refreshToken] + ClientAssertion::fields($this->config, $this->endpoints->issuer());
         $sink = TokenResponseCap::sink();
         try {
             $response = $this->http->request('POST', $this->endpoints->endSession(), [
@@ -384,6 +385,9 @@ final class AuthClient
         // 아니다(`OAuthErrorCode`). ⚠️ try 앞에서 모은다 — 오류 분기에 줄을 더하면 그 분기를 치지 않는 통합 실행의 경계
         // 커버리지(줄 하한)가 준다.
         $sent = array_values(array_filter([$this->config->clientSecret, $options['code_verifier'] ?? null, $options['refresh_token'] ?? null, $options['code'] ?? null], \is_string(...)));
+        // private_key_jwt — a new client assertion for this grant (`ClientAssertion`); league merges extra options into the form.
+        // Before the try: a signing failure is its own auth error, not a token request failure.
+        $options += ClientAssertion::fields($this->config, $this->endpoints->issuer());
         try {
             $token = $this->provider->getAccessToken($grant, $options);
         } catch (IdentityProviderException $e) {

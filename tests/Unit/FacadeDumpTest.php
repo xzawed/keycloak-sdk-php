@@ -334,7 +334,14 @@ final class FacadeDumpTest extends TestCase
             static fn (RequestInterface $r): PromiseInterface => Create::rejectionFor(new ConnectException('refused', $r)),
         )]));
 
+        // private_key_jwt 설정 — `ClientAuthentication` 의 키와 `Internal\ClientAssertionKey` 가 걷기에 닿는 자리. 카나리아는 PEM 본문 한 줄.
+        $pkjwtPem = str_replace('TESTING KEY', 'PRIVATE KEY', (string) file_get_contents(__DIR__ . '/Fixtures/pkjwt/rsa2048.pem'));
+        $pkjwtLine = explode("\n", $pkjwtPem)[2];
+        self::assertGreaterThanOrEqual(32, \strlen($pkjwtLine));
+        $pkjwt = KeycloakClient::create(new KeycloakConfig(self::SERVER, 'r', 'c', clientAuthentication: ClientAuthentication::privateKeyJwt($pkjwtPem, 'PS256', 'dump-kid')));
+
         self::$canaries = [
+            'PKJWT_PEM' => $pkjwtLine,
             'SECRET' => self::SECRET, 'ACCESS' => self::ACCESS, 'REFRESH' => self::REFRESH, 'ID' => self::ID,
             'GARBAGE' => self::GARBAGE, 'PASSWORD' => self::PASSWORD, 'VERIFIER' => $ar->codeVerifier, 'JWT' => $jwt,
             // introspect 의 Basic 헤더 값 — 시크릿의 인코딩된 형태도 비밀이다.
@@ -351,6 +358,9 @@ final class FacadeDumpTest extends TestCase
             'ClientCredentialsTokenProvider' => $provider,
             // tls_client_auth 설정(시크릿 없음) — `ClientAuthentication` 이 걷기에 닿는 자리.
             'KeycloakClient::create (tls_client_auth)' => KeycloakClient::create(new KeycloakConfig(self::SERVER, 'r', 'c', clientAuthentication: ClientAuthentication::tlsClientAuth())),
+            'KeycloakClient::create (private_key_jwt)' => $pkjwt,
+            // ⚠️ 클로저가 PEM 을 쥐지 않게 한다(`use`·화살표 함수의 포획) — `caught()` 프레임 인자인 클로저를 덤프가 포획 변수째 찍는다.
+            'private_key_jwt config error' => self::caught(static fn () => ClientAuthentication::privateKeyJwt(self::pkcs1Pem())),
             'auth error' => self::caught(static fn () => self::authClient(new KeycloakConfig(self::SERVER, 'bad', 'c', self::SECRET), $http)->clientCredentialsToken()),
             'validation error' => self::caught(static fn () => $auth->validate(self::GARBAGE)),
             'introspect transport error' => self::caught(static fn () => $down->introspect(self::ACCESS)),
@@ -361,6 +371,14 @@ final class FacadeDumpTest extends TestCase
             'admin 403' => self::caught(static fn () => ErrorTranslation::call(static fn () => throw new ClientException('HTTP 403', $adminReq, new Response(403)))),
             'admin 500' => self::caught(static fn () => ErrorTranslation::call(static fn () => throw new ServerException('HTTP 500', $adminReq, new Response(500)))),
         ];
+    }
+
+    /** The private_key_jwt fixture relabelled PKCS#1 — refused at rule 2 (its error must not carry the PEM). */
+    private static function pkcs1Pem(): string
+    {
+        $pem = str_replace('TESTING KEY', 'RSA PRIVATE KEY', (string) file_get_contents(__DIR__ . '/Fixtures/pkjwt/rsa2048.pem'));
+
+        return $pem;
     }
 
     private static function isOwn(object $o): bool

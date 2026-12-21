@@ -422,7 +422,11 @@ final readonly class KeycloakConfig implements \JsonSerializable
      * certificate: every request sends `client_id` as a form field with no `client_secret` and no `Authorization` header,
      * and `KeycloakClient::admin()` does not require a secret. A non-empty `clientSecret` alongside it throws
      * KeycloakConfigError (`clientSecret must not be set when client authentication is tls_client_auth`) at construction.
-     * No `tlsClientCert` is required — a mesh or a proxy may present the certificate.
+     * No `tlsClientCert` is required — a mesh or a proxy may present the certificate. With
+     * `ClientAuthentication::privateKeyJwt()` (OIDC Core §9) every such request sends `client_assertion_type` and a newly
+     * signed `client_assertion` instead, likewise with no `client_secret`, no `Authorization` header and no secret needed
+     * for `admin()`; a `clientSecret` alongside it throws `clientSecret must not be set when client authentication is
+     * private_key_jwt`.
      */
     public function clientAuthentication(): ?ClientAuthentication
     {

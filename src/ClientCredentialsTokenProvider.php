@@ -14,6 +14,7 @@ use Xzawed\Keycloak\Exception\KeycloakAuthError;
 use Xzawed\Keycloak\Exception\KeycloakTransportError;
 use Xzawed\Keycloak\Exception\SanitizedCause;
 use Xzawed\Keycloak\Internal\BearerToken;
+use Xzawed\Keycloak\Internal\ClientAssertion;
 use Xzawed\Keycloak\Internal\ClientSecret;
 use Xzawed\Keycloak\Internal\IdTokenCap;
 use Xzawed\Keycloak\Internal\JsonMembers;
@@ -86,6 +87,8 @@ final class ClientCredentialsTokenProvider implements TokenProvider
         if ($this->config->scopes !== []) {
             $params['scope'] = implode(' ', $this->config->scopes);
         }
+        // private_key_jwt — a new client assertion for every grant, never cached (`ClientAssertion`).
+        $params += ClientAssertion::fields($this->config, $this->endpoints->issuer());
         $body = http_build_query($params);
         $request = $this->requestFactory->createRequest('POST', $this->endpoints->token())
             ->withHeader('Content-Type', 'application/x-www-form-urlencoded')

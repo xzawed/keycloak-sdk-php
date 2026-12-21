@@ -236,7 +236,7 @@ Five resources, five operations each. Methods take the library's representation 
 | `realm` | required | Exactly `.` or `..` throws `KeycloakConfigError` (`realm cannot be "." or ".."`). Any other name becomes the issuer segment as UTF-8: `A-Za-z0-9-._~'` stay as written, every other byte is an uppercase `%XX`, and a name that is already percent-encoded is encoded again |
 | `clientId` | required | The client the SDK acts as |
 | `clientSecret` | `null` | Needed for client credentials and for `admin()`, unless `clientAuthentication` is set. Sent in the body of the token grants, the token provider and logout, and as HTTP Basic on introspection. With none (`null` or `''`), those requests send `client_id` as a form field and no `client_secret` and no `Authorization` header. Masked in `__toString()`, `json_encode()` and dumps |
-| `clientAuthentication` | `null` | `ClientAuthentication::tlsClientAuth()` — the client authenticates by its TLS client certificate (RFC 8705 `tls_client_auth`, Keycloak's *X509 Certificate* client authenticator): every request sends `client_id` as a form field with no secret and no `Authorization` header, and `admin()` needs no `clientSecret`. Setting a `clientSecret` with it throws `KeycloakConfigError` (`clientSecret must not be set when client authentication is tls_client_auth`). The certificate is `tlsClientCert`, or one a service mesh or proxy presents. Read it back with `clientAuthentication()` |
+| `clientAuthentication` | `null` | `ClientAuthentication::tlsClientAuth()` — the client authenticates by its TLS client certificate (RFC 8705 `tls_client_auth`, Keycloak's *X509 Certificate* client authenticator): every request sends `client_id` as a form field with no secret and no `Authorization` header, and `admin()` needs no `clientSecret`. Setting a `clientSecret` with it throws `KeycloakConfigError` (`clientSecret must not be set when client authentication is tls_client_auth`). The certificate is `tlsClientCert`, or one a service mesh or proxy presents. Or `ClientAuthentication::privateKeyJwt(...)` — a signed JWT instead of a secret ([below](#authenticate-with-a-signed-jwt)). Read it back with `clientAuthentication()` |
 | `scopes` | `['openid']` | The scopes of the authorization request |
 | `connectTimeout` · `readTimeout` | `5` and `10` seconds | Finite and greater than `0`, or `KeycloakConfigError`. `KeycloakClient::create()` and the admin facade set both on the Guzzle clients they build. A client you pass to `AuthClient`, or into an admin resource with `withHttpClient`, keeps its own timeouts |
 | `redirectUri` | `null` | The callback URL `createAuthorizationRequest()` sends when the call passes none. Validated when the config is built |
@@ -247,6 +247,31 @@ Five resources, five operations each. Methods take the library's representation 
 | `adminServerVersion` | `'26.6.0'` | The Keycloak version (`x.y.z`) the admin facade tells its underlying client, so it never calls `GET /admin/serverinfo` — which Keycloak 26.4+ answers without the version for an account lacking `manage-realm` |
 
 Issuer, token, authorization, introspection, end-session and JWKS URLs are assembled from the stored `serverUrl` and that realm segment; the admin API's base URL is the stored `serverUrl`. `.well-known/openid-configuration` is not fetched, so a discovery document cannot rename an endpoint.
+
+### Authenticate with a signed JWT
+
+For a client whose Keycloak *Client Authenticator* is **Signed JWT** (`private_key_jwt`), pass its private key instead of a secret:
+
+```php
+use Xzawed\Keycloak\ClientAuthentication;
+
+$config = new KeycloakConfig(
+    serverUrl: 'https://keycloak.example.com',
+    realm: 'my-realm',
+    clientId: 'my-service',
+    clientAuthentication: ClientAuthentication::privateKeyJwt(
+        file_get_contents('/run/secrets/client-key.pem'),   // unencrypted PKCS#8 PEM
+        'RS256',                                             // the client's "Signature algorithm"
+        null,                                                // or the key id Keycloak has for the key
+    ),
+);
+```
+
+- **Every request that identifies the client** — the three token grants, introspection, logout, `ClientCredentialsTokenProvider` and the admin facade's own grant — sends `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` and a `client_assertion` signed for that request alone. No `client_secret` and no `Authorization` header; `admin()` needs no `clientSecret`.
+- **The assertion**: header `alg` (and `kid` when you pass a key id); claims exactly `iss` = `sub` = `clientId`, `aud` = the realm issuer (`{frontendUrl or serverUrl}/realms/{realm}` — the issuer tokens are validated against), a random `jti`, `iat` = now, `exp` = `iat` + 60 seconds. Keycloak refuses an `iat` more than about 15 seconds in its future, so keep the clocks in sync.
+- **Algorithms**: `RS256` (default), `RS384`, `RS512`, `PS256`, `PS384`, `PS512` with an RSA key of at least 2048 bits; `ES256` or `ES384` with an EC key on P-256 or P-384 (no `ES512`). Only ext-openssl is used.
+- **The key is checked once, when the value is built**, and a failure throws `KeycloakConfigError` with a message that quotes no part of the key — in this order: an unsupported algorithm (`private_key_jwt algorithm must be one of …`), an input that is not — once surrounding whitespace is trimmed — exactly one unencrypted PKCS#8 `PRIVATE KEY` block and nothing else (`private_key_jwt key must be an unencrypted PKCS#8 PEM private key (convert with: openssl pkcs8 -topk8 -nocrypt)` — PKCS#1 `RSA PRIVATE KEY`, SEC1 `EC PRIVATE KEY` and encrypted keys included), a key of the wrong type or curve, Ed25519 and other families included (`private_key_jwt key does not match algorithm <ALG>`), an RSA key under 2048 bits (`private_key_jwt RSA key must be at least 2048 bits`), an empty key id (`private_key_jwt keyId must not be empty`). A `clientSecret` alongside it throws `clientSecret must not be set when client authentication is private_key_jwt`.
+- **The PEM is not kept** — only the parsed key. `__toString()`, `json_encode()` and dumps show `private_key_jwt` (and, for the value itself, the algorithm and key id), never the key; `serialize()` throws. A signing failure at request time, which validation rules out, is a `KeycloakAuthError` (`private_key_jwt client assertion could not be signed`) with no cause.
 
 ### Share the JWKS across PHP-FPM requests
 

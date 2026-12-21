@@ -11,7 +11,7 @@ use Xzawed\Keycloak\KeycloakConfig;
  * refusal always read `""` so). With none, every request that identifies the client sends `client_id` as a form field and
  * no `client_secret` field and no `Authorization` header: Keycloak 26.6 accepts that from a public client and from a
  * `client-x509` (tls_client_auth) one, and refuses Basic `id:` from the latter (`TlsClientAuthTest`). `KeycloakConfig`
- * refuses a non-empty secret in tls_client_auth mode, so this is null there. @internal
+ * refuses a non-empty secret with any `clientAuthentication` (tls_client_auth · private_key_jwt), so this is null there. @internal
  */
 final class ClientSecret
 {

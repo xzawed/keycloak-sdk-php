@@ -121,6 +121,18 @@ final class HostilePathMatrixTest extends TestCase
         'ClientAuthentication::method' => '값 타입의 접근자 — 쥔 방식 이름(문자열)만 돌려주고 HTTP 클라이언트를 쥐지 않아 요청을 낼 수 없다. '
             . '생성자가 private(정적 팩토리만)라 합성기가 만들지 못하고, 빌더의 설정(시크릿 있음)은 tls_client_auth 와 함께 둘 수 없어 '
             . '걷기도 안 닿는다. 동작은 TlsClientAuthTest 가 잰다.',
+        'ClientAuthentication::__debugInfo' => 'ClientAuthentication::method 와 같은 부류 — 방식 · 알고리즘 · kid 의 표만 돌려준다(요청을 낼 수 없다). '
+            . '가림은 PrivateKeyJwtTest::testPrivateKeyJwtMasking 과 FacadeDumpTest 의 private_key_jwt 뿌리가 잰다.',
+        'ClientAuthentication::privateKeyJwt' => '정적 팩토리 — PEM 을 해석해 값을 만들 뿐 HTTP 클라이언트를 쥐지 않아 요청을 낼 수 없다. 합성 인자(빈 '
+            . '알고리즘)는 계약상 규칙 1 로 거부된다. 검증 규칙과 순서는 PrivateKeyJwtTest::testPrivateKeyJwtValidation 이 잰다.',
+        'Internal\\ClientAssertionKey::parse' => 'ClientAuthentication::privateKeyJwt 가 부르는 해석기 — 같은 부류(요청을 낼 수 없다, 합성 인자는 '
+            . '규칙 1 로 거부된다).',
+        'Internal\\ClientAssertionKey::sign' => 'ClientAuthentication 이 private 로만 쥐는 서명기 — 빌더의 설정(시크릿 있음)은 private_key_jwt 와 '
+            . '함께 둘 수 없어 걷기가 안 닿는다. assertion 문자열을 돌려줄 뿐 요청을 내지 않는다(보내는 것은 그것을 부른 레인이다). '
+            . '동작은 PrivateKeyJwtTest 가 잰다.',
+        'Internal\\ClientAssertionKey::algorithm' => 'Internal\\ClientAssertionKey::sign 과 같은 부류(쥔 문자열만 돌려준다).',
+        'Internal\\ClientAssertionKey::keyId' => 'Internal\\ClientAssertionKey::sign 과 같은 부류(쥔 문자열만 돌려준다).',
+        'Internal\\ClientAssertionKey::__debugInfo' => 'Internal\\ClientAssertionKey::sign 과 같은 부류(가린 표만 돌려준다).',
         'Internal\\TokenResponseCap::read' => '정적 판독기 — 인자로 받은 스트림만 읽고 HTTP 클라이언트를 쥐지 않아 요청을 낼 수 없다. '
             . '합성기는 StreamInterface 를 만들지 못한다(Token\\TokenSet::fromArray 와 같은 부류). 동작은 TokenResponseCapTest 가 잰다.',
         'Internal\\TokenResponseCap::overflowed' => '정적 판정기 — 인자로 받은 싱크의 크기만 본다(요청을 낼 수 없다). 합성기는 '
