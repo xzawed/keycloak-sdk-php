@@ -19,6 +19,7 @@ use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\RequestInterface;
 use Xzawed\Keycloak\Admin\ErrorTranslation;
 use Xzawed\Keycloak\AuthClient;
+use Xzawed\Keycloak\ClientAuthentication;
 use Xzawed\Keycloak\ClientCredentialsTokenProvider;
 use Xzawed\Keycloak\Jwks\JwksStore;
 use Xzawed\Keycloak\JwtValidator;
@@ -348,6 +349,8 @@ final class FacadeDumpTest extends TestCase
             'createAuthorizationRequest' => $ar,
             'AuthClient' => $auth, 'clientCredentialsToken' => $ts, 'introspect' => $ir, 'validate' => $vt,
             'ClientCredentialsTokenProvider' => $provider,
+            // tls_client_auth 설정(시크릿 없음) — `ClientAuthentication` 이 걷기에 닿는 자리.
+            'KeycloakClient::create (tls_client_auth)' => KeycloakClient::create(new KeycloakConfig(self::SERVER, 'r', 'c', clientAuthentication: ClientAuthentication::tlsClientAuth())),
             'auth error' => self::caught(static fn () => self::authClient(new KeycloakConfig(self::SERVER, 'bad', 'c', self::SECRET), $http)->clientCredentialsToken()),
             'validation error' => self::caught(static fn () => $auth->validate(self::GARBAGE)),
             'introspect transport error' => self::caught(static fn () => $down->introspect(self::ACCESS)),

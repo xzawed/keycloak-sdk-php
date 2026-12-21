@@ -14,7 +14,7 @@ declare(strict_types=1);
  * (`Admin/AdminRestCharsetTest`) — 없으면 `[]`.
  * 토큰 엔드포인트는 그 바이트를 그대로 낸다 — 상태 · 형식을 안 주면 200 · `application/json`(hex 인 까닭: 잘못된 UTF-8 바이트도
  * 그대로 실어야 한다). 모든 요청은 라우팅 앞에서 `requests.log` 에
- * `[메서드, 경로, Authorization 값의 hex 또는 null, 날것 쿼리 문자열]` 한 줄로 남는다(hex 인 까닭: 받은 바이트를 그대로 대조한다).
+ * `[메서드, 경로, Authorization 값의 hex 또는 null, 날것 쿼리 문자열, 본문의 hex]` 한 줄로 남는다(hex 인 까닭: 받은 바이트를 그대로 대조한다).
  */
 
 $dir = getenv('BG_STATE');
@@ -30,7 +30,8 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $method = is_string($method) ? $method : 'GET';
 $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? null;
 $query = $_SERVER['QUERY_STRING'] ?? '';
-file_put_contents($dir . '/requests.log', json_encode([$method, $path, is_string($auth) ? bin2hex($auth) : null, is_string($query) ? $query : ''], JSON_THROW_ON_ERROR) . "\n", FILE_APPEND | LOCK_EX);
+$input = (string) file_get_contents('php://input');   // 5th field: the request body's hex (`Admin/AdminTlsClientAuthTest` reads the grant form)
+file_put_contents($dir . '/requests.log', json_encode([$method, $path, is_string($auth) ? bin2hex($auth) : null, is_string($query) ? $query : '', bin2hex($input)], JSON_THROW_ON_ERROR) . "\n", FILE_APPEND | LOCK_EX);
 
 $state = json_decode((string) file_get_contents($dir . '/state.json'), true);
 $body = is_array($state) && is_string($state['body_hex'] ?? null) ? hex2bin($state['body_hex']) : false;

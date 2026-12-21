@@ -118,6 +118,9 @@ final class HostilePathMatrixTest extends TestCase
         'Internal\\AdminLeadToken::isMinimumTimeBefore' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',
         'Internal\\AdminLeadToken::toString' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',
         'Internal\\AdminLeadToken::__debugInfo' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(가린 표만 돌려준다 — AdminLibShortTokenTest 가 잰다).',
+        'ClientAuthentication::method' => '값 타입의 접근자 — 쥔 방식 이름(문자열)만 돌려주고 HTTP 클라이언트를 쥐지 않아 요청을 낼 수 없다. '
+            . '생성자가 private(정적 팩토리만)라 합성기가 만들지 못하고, 빌더의 설정(시크릿 있음)은 tls_client_auth 와 함께 둘 수 없어 '
+            . '걷기도 안 닿는다. 동작은 TlsClientAuthTest 가 잰다.',
         'Internal\\TokenResponseCap::read' => '정적 판독기 — 인자로 받은 스트림만 읽고 HTTP 클라이언트를 쥐지 않아 요청을 낼 수 없다. '
             . '합성기는 StreamInterface 를 만들지 못한다(Token\\TokenSet::fromArray 와 같은 부류). 동작은 TokenResponseCapTest 가 잰다.',
         'Internal\\TokenResponseCap::overflowed' => '정적 판정기 — 인자로 받은 싱크의 크기만 본다(요청을 낼 수 없다). 합성기는 '

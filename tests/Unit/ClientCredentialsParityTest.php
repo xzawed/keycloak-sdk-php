@@ -23,8 +23,8 @@ use Xzawed\Keycloak\OidcEndpoints;
  * Registry `client-credentials-implemented-twice` — the client_credentials grant exists twice: `AuthClient::
  * clientCredentialsToken()` (league) and the public `ClientCredentialsTokenProvider`. For one config they send the same
  * token request. Measured before the fix: with no scopes configured, `AuthClient` omits the `scope` parameter and the
- * provider sent `scope=` (empty). Client authentication (client_id · client_secret in the body, `''` for no secret, no
- * `Authorization`) already matched and is compared here too. ⚠️ `redirect_uri` is left out of the comparison — league adds
+ * provider sent `scope=` (empty). Client authentication (client_id · client_secret in the body, no `client_secret` key for
+ * no secret — `TlsClientAuthTest` — and no `Authorization`) is compared here too. ⚠️ `redirect_uri` is left out of the comparison — league adds
  * it to every grant and the provider never sent it; that is not this item.
  */
 final class ClientCredentialsParityTest extends TestCase

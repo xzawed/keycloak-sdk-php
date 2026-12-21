@@ -14,6 +14,7 @@ use Xzawed\Keycloak\Exception\KeycloakException;
 use Xzawed\Keycloak\Exception\KeycloakTransportError;
 use Xzawed\Keycloak\Exception\SanitizedCause;
 use Xzawed\Keycloak\Exception\TokenValidationError;
+use Xzawed\Keycloak\Internal\ClientSecret;
 use Xzawed\Keycloak\Internal\JsonMembers;
 use Xzawed\Keycloak\Internal\LogoutAnswer;
 use Xzawed\Keycloak\Internal\OAuthErrorCode;
@@ -68,7 +69,8 @@ final class AuthClient
             'authServerUrl' => $config->serverUrl,
             'realm' => $config->realm,
             'clientId' => $config->clientId,
-            'clientSecret' => $config->clientSecret ?? '',
+            // 시크릿이 없으면(null · "") null — 그 프로바이더가 부여에서 `client_secret` 키째 뺀다(`PkceKeycloakProvider::getAccessTokenRequest`).
+            'clientSecret' => ClientSecret::of($config),
             'redirectUri' => $config->redirectUri ?? '',
             'version' => self::PROVIDER_VERSION,
         ], ['httpClient' => $http]);
@@ -237,16 +239,19 @@ final class AuthClient
 
     public function introspect(#[\SensitiveParameter] string $token): IntrospectionResult
     {
-        // RFC 7662 — league/stevenmaguire 미제공, 손수 POST(client_secret_basic)
-        // RFC 6749 §2.3.1: Basic 자격증명은 각 구성요소를 먼저 percent-encode한다
-        // (secret에 ':'/예약문자가 있어도 자격증명이 깨지지 않도록).
-        $basic = base64_encode(rawurlencode($this->config->clientId) . ':' . rawurlencode($this->config->clientSecret ?? ''));
+        // RFC 7662 — league/stevenmaguire 미제공, 손수 POST. 시크릿이 있으면 client_secret_basic — RFC 6749 §2.3.1: Basic 자격증명은
+        // 각 구성요소를 먼저 percent-encode한다(secret에 ':'/예약문자가 있어도 자격증명이 깨지지 않도록). 없으면(공개 · tls_client_auth)
+        // 폼 `client_id` 만 — Keycloak 26.6 은 client-x509 클라이언트의 Basic `id:` 를 401 로 거부한다(`ClientSecret`).
+        // ⚠️ 갈래를 한 줄 식으로 둔다 — 이 파일은 통합으로만 재는 경계라 실서버가 안 밟는 갈래 줄이 통합 하한을 깎는다.
+        $secret = ClientSecret::of($this->config);
+        $headers = ['Content-Type' => 'application/x-www-form-urlencoded'] + ($secret === null ? [] : ['Authorization' => 'Basic ' . base64_encode(rawurlencode($this->config->clientId) . ':' . rawurlencode($secret))]);
+        $form = ['token' => $token] + ($secret === null ? ['client_id' => $this->config->clientId] : []);   // 힌트 없음 — 다른 여덟과 같다(RFC 7662 §2.1: 선택)
         // 응답 본문은 상한까지만 받고 한 번만 읽는다 — 싱크가 전송을 끊고 판독기가 판정한다(`TokenResponseCap`).
         $sink = TokenResponseCap::sink();
         try {
             $response = $this->http->request('POST', $this->endpoints->introspection(), [
-                'headers' => ['Authorization' => 'Basic ' . $basic, 'Content-Type' => 'application/x-www-form-urlencoded'],
-                'form_params' => ['token' => $token],   // 힌트 없음 — 다른 여덟과 같다(RFC 7662 §2.1: 선택)
+                'headers' => $headers,
+                'form_params' => $form,
                 'sink' => $sink,
             ]);
         } catch (ConnectException $e) {
@@ -328,14 +333,13 @@ final class AuthClient
         // 백채널 end_session POST(refresh_token + client creds) — league/stevenmaguire 미제공
         // 응답 본문은 쓰지 않지만 Guzzle 은 그것을 끝까지 받는다(기본 싱크 php://temp — 2 MB 를 넘으면 임시 파일). 그래서 introspect 와
         // 같은 싱크로 상한까지만 받고 판독기로 판정한다(`TokenResponseCap`) — 넘으면 상태와 무관하게 실패다.
+        // 시크릿이 없으면(공개 · tls_client_auth) `client_secret` 키째 보내지 않는다 — `client_id` 만(`ClientSecret`).
+        $secret = ClientSecret::of($this->config);
+        $form = ['client_id' => $this->config->clientId] + ($secret === null ? [] : ['client_secret' => $secret]) + ['refresh_token' => $refreshToken];
         $sink = TokenResponseCap::sink();
         try {
             $response = $this->http->request('POST', $this->endpoints->endSession(), [
-                'form_params' => [
-                    'client_id' => $this->config->clientId,
-                    'client_secret' => $this->config->clientSecret ?? '',
-                    'refresh_token' => $refreshToken,
-                ],
+                'form_params' => $form,
                 'sink' => $sink,
             ]);
         } catch (ConnectException $e) {

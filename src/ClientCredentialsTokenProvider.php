@@ -14,6 +14,7 @@ use Xzawed\Keycloak\Exception\KeycloakAuthError;
 use Xzawed\Keycloak\Exception\KeycloakTransportError;
 use Xzawed\Keycloak\Exception\SanitizedCause;
 use Xzawed\Keycloak\Internal\BearerToken;
+use Xzawed\Keycloak\Internal\ClientSecret;
 use Xzawed\Keycloak\Internal\IdTokenCap;
 use Xzawed\Keycloak\Internal\JsonMembers;
 use Xzawed\Keycloak\Internal\OAuthErrorCode;
@@ -76,11 +77,12 @@ final class ClientCredentialsTokenProvider implements TokenProvider
     {
         // scope 는 `AuthClient::clientCredentialsToken()` 과 같은 규칙이다 — 설정한 scopes 가 없으면([]) 매개변수째 보내지
         // 않는다(등록부 client-credentials-implemented-twice · `ClientCredentialsParityTest`). 예전에는 `scope=` 를 보냈다.
-        $params = [
-            'grant_type' => 'client_credentials',
-            'client_id' => $this->config->clientId,
-            'client_secret' => $this->config->clientSecret ?? '',
-        ];
+        // 클라이언트 인증은 본문이다 — 시크릿이 없으면(공개 · tls_client_auth) `client_secret` 키째 빼고 `client_id` 만(`ClientSecret`).
+        $params = ['grant_type' => 'client_credentials', 'client_id' => $this->config->clientId];
+        $secret = ClientSecret::of($this->config);
+        if ($secret !== null) {
+            $params['client_secret'] = $secret;
+        }
         if ($this->config->scopes !== []) {
             $params['scope'] = implode(' ', $this->config->scopes);
         }

@@ -126,6 +126,27 @@ trait FakeBearerIdp
         return array_values(array_filter(self::requests(), static fn (array $r): bool => str_starts_with($r[1], '/admin/')));
     }
 
+    /**
+     * The token grants, in order: [Authorization value or null, the sent form fields].
+     *
+     * @return list<array{?string, array<int|string, mixed>}>
+     */
+    private static function grantForms(): array
+    {
+        $out = [];
+        $log = @file(self::$dir . '/requests.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        foreach ($log === false ? [] : $log as $line) {
+            $r = json_decode($line, true);
+            if (\is_array($r) && \is_string($r[1] ?? null) && str_ends_with($r[1], '/protocol/openid-connect/token')) {
+                $auth = \is_string($r[2] ?? null) ? hex2bin($r[2]) : false;
+                parse_str(\is_string($r[4] ?? null) ? (string) hex2bin($r[4]) : '', $form);
+                $out[] = [$auth === false ? null : $auth, $form];
+            }
+        }
+
+        return $out;
+    }
+
     private static function grants(): int
     {
         return \count(array_filter(self::requests(), static fn (array $r): bool => str_ends_with($r[1], '/protocol/openid-connect/token')));

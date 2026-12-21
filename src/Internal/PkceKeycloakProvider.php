@@ -40,6 +40,22 @@ final class PkceKeycloakProvider extends Keycloak
         return $this->authorizationEndpoint ?? parent::getBaseAuthorizationUrl();
     }
 
+    /**
+     * ⚠️ league puts `client_secret` on every grant (`AbstractProvider::getAccessToken`) — `client_secret=` empty for a
+     * client with none. With no secret (`AuthClient` passes null for null and `""` — `ClientSecret`) the key is dropped, so
+     * the grant identifies the client by its form `client_id` alone: the shape a public and a tls_client_auth client send.
+     *
+     * @param array<mixed> $params
+     */
+    protected function getAccessTokenRequest(array $params): RequestInterface
+    {
+        if ($this->clientSecret === null || $this->clientSecret === '') {
+            unset($params['client_secret']);
+        }
+
+        return parent::getAccessTokenRequest($params);
+    }
+
     protected function getPkceMethod(): string
     {
         return self::PKCE_METHOD_S256;

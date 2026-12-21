@@ -314,8 +314,8 @@ final class OAuthErrorCodeEchoTest extends TestCase
     {
         self::state(['echo' => 'refresh_token']);
         self::assertWithheld(self::fail2('refresh', null), self::REFRESH);
-        // league sends `client_secret=` empty for a public client — an empty secret is not compared (it is a piece of every code)
-        self::assertSame('', self::sentForms()[0]['client_secret'] ?? '');
+        // a public client sends no `client_secret` at all (`TlsClientAuthTest`) — there is no secret to compare
+        self::assertArrayNotHasKey('client_secret', self::sentForms()[0]);
         self::state(['fixed' => 'invalid_grant']);
         $e = self::fail2('refresh', null);
         self::assertInstanceOf(KeycloakAuthError::class, $e);

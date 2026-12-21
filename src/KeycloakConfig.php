@@ -54,6 +54,9 @@ final readonly class KeycloakConfig implements \JsonSerializable
 
     private ?string $tlsClientKey;
 
+    /** 클라이언트 인증 방식, 없으면 null(기본) — 읽기는 `clientAuthentication()`. public 프로퍼티가 아닌 까닭은 `$frontendUrl` 와 같다(V019). */
+    private ?ClientAuthentication $clientAuthentication;
+
     /** @var list<string> */
     public array $scopes;
 
@@ -75,6 +78,8 @@ final readonly class KeycloakConfig implements \JsonSerializable
      * @param string|null $tlsClientCert Path to a PEM client certificate presented on every HTTPS request (mutual TLS).
      *   Details: {@see self::tlsClientCert()}.
      * @param string|null $tlsClientKey Path to the PEM private key of `$tlsClientCert`. Details: {@see self::tlsClientKey()}.
+     * @param ClientAuthentication|null $clientAuthentication How the client authenticates when not by a secret — e.g.
+     *   `ClientAuthentication::tlsClientAuth()`. Details: {@see self::clientAuthentication()}.
      */
     public function __construct(
         string $serverUrl,
@@ -112,6 +117,7 @@ final readonly class KeycloakConfig implements \JsonSerializable
         ?string $tlsCaFile = null,
         ?string $tlsClientCert = null,
         ?string $tlsClientKey = null,
+        ?ClientAuthentication $clientAuthentication = null,
     ) {
         if (trim($serverUrl) === '') {
             throw new KeycloakConfigError('serverUrl is required');
@@ -178,6 +184,12 @@ final readonly class KeycloakConfig implements \JsonSerializable
         $this->tlsCaFile = self::readableFile('tlsCaFile', $tlsCaFile);
         $this->tlsClientCert = self::readableFile('tlsClientCert', $tlsClientCert);
         $this->tlsClientKey = self::readableFile('tlsClientKey', $tlsClientKey);
+        // 인증서로 인증하는 클라이언트에 시크릿을 함께 주면 어느 쪽을 보낼지가 모호하다 — 설정 오류다(값은 싣지 않는다). `""` 는 시크릿
+        // 없음이다(요청 모양 · admin 거부와 같은 판정 — `Internal\ClientSecret`).
+        if ($clientAuthentication !== null && $this->clientSecret !== null && $this->clientSecret !== '') {
+            throw new KeycloakConfigError('clientSecret must not be set when client authentication is ' . $clientAuthentication->method());
+        }
+        $this->clientAuthentication = $clientAuthentication;
         // 정규형 — issuer · OIDC 엔드포인트 · JWKS · admin 기반 URL · admin 자기 그랜트가 전부 이 값에서 나온다.
         $this->serverUrl = self::canonicalServerUrl($strippedServerUrl);
         // 공개 URL — issuer 와 브라우저용 인가 · 로그아웃 URL 만 이것에서 나온다(`OidcEndpoints`). 요청은 전부 serverUrl 로 간다.
@@ -402,14 +414,31 @@ final readonly class KeycloakConfig implements \JsonSerializable
         return $this->tlsClientKey;
     }
 
+    /**
+     * How the client authenticates when not by a client secret, or null (the default). With null, a configured
+     * `clientSecret` is sent as before — in the body of the token grants, the token provider and logout, as HTTP Basic on
+     * introspection — and with no secret (null or `""`) only `client_id` is sent, as a form field. With
+     * `ClientAuthentication::tlsClientAuth()` (RFC 8705 §2) the client is confidential but authenticates by its TLS client
+     * certificate: every request sends `client_id` as a form field with no `client_secret` and no `Authorization` header,
+     * and `KeycloakClient::admin()` does not require a secret. A non-empty `clientSecret` alongside it throws
+     * KeycloakConfigError (`clientSecret must not be set when client authentication is tls_client_auth`) at construction.
+     * No `tlsClientCert` is required — a mesh or a proxy may present the certificate.
+     */
+    public function clientAuthentication(): ?ClientAuthentication
+    {
+        return $this->clientAuthentication;
+    }
+
     public function __toString(): string
     {
         return sprintf(
-            'KeycloakConfig(serverUrl=%s, realm=%s, clientId=%s, clientSecret=%s)',
+            'KeycloakConfig(serverUrl=%s, realm=%s, clientId=%s, clientSecret=%s%s)',
             $this->serverUrl,
             $this->realm,
             $this->clientId,
             Masking::mask($this->clientSecret),
+            // 기본(null)이면 예전 문자열 그대로 — 설정했을 때만 방식 이름을 붙인다.
+            $this->clientAuthentication === null ? '' : ', clientAuthentication=' . $this->clientAuthentication->method(),
         );
     }
 
@@ -430,6 +459,7 @@ final readonly class KeycloakConfig implements \JsonSerializable
             'expectedAudience' => $this->expectedAudience,
             'adminServerVersion' => $this->adminServerVersion,
             'frontendUrl' => $this->frontendUrl,
+            'clientAuthentication' => $this->clientAuthentication?->method(),
             'clientSecret' => Masking::mask($this->clientSecret),
         ];
     }

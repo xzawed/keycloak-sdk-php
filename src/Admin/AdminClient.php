@@ -13,6 +13,7 @@ use Xzawed\Keycloak\Http\HttpOptions;
 use Xzawed\Keycloak\Internal\AdminResponseBody;
 use Xzawed\Keycloak\Internal\AdminTokenStorage;
 use Xzawed\Keycloak\Internal\BearerToken;
+use Xzawed\Keycloak\Internal\ClientSecret;
 use Xzawed\Keycloak\Internal\RealmSegment;
 use Xzawed\Keycloak\Internal\TokenResponseCap;
 use Xzawed\Keycloak\KeycloakConfig;
@@ -31,7 +32,9 @@ final class AdminClient
 
     public function __construct(KeycloakConfig $config)
     {
-        if ($config->clientSecret === null || $config->clientSecret === '') {
+        // tls_client_auth 는 인증서로 인증한다 — 시크릿 없이 부여한다. 그 밖에 시크릿이 없으면(null · "") 부여할 수 없다.
+        $secret = ClientSecret::of($config);
+        if ($secret === null && $config->clientAuthentication() === null) {
             throw new KeycloakConfigError('admin requires clientSecret (client-credentials)');
         }
         $this->realm = $config->realm;
@@ -52,9 +55,12 @@ final class AdminClient
         $this->kc = ErrorTranslation::call(fn (): Keycloak => (new Builder())
             ->withBaseUrl($config->serverUrl)
             ->withTokenStorage($this->tokens)
+            // ⚠️ 시크릿 없음(tls_client_auth)은 `""` 로 넘긴다 — fschmtt 의 `ClientCredentials::toRequestParams()` (와 그 refresh 부여)가
+            // `array_filter` 로 빈 값을 키째 빼, 폼은 grant_type · client_id 뿐이다. 그 모양은 `composer.json` 의 정확한 핀이 지키고
+            // `AdminTlsClientAuthTest` 가 실제 스택으로 잰다(핀이 움직이면 그 시험이 드리프트 가드다).
             ->withGrantType(GrantType::clientCredentials(
                 clientId: $config->clientId,
-                clientSecret: $config->clientSecret,
+                clientSecret: $secret ?? '',
                 realm: RealmSegment::of($config->realm),
             ))
             ->withHttpClient($guzzle)

@@ -13,7 +13,7 @@ use Xzawed\Keycloak\Jwks\JwksStore;
 
 /**
  * Unified entry point: auth is assembled eagerly (no network); admin is created lazily on the first admin() call
- * (needs the secret) and cached.
+ * (needs the secret, or `ClientAuthentication::tlsClientAuth()`) and cached.
  *
  * Network-boundary module — omitted from the coverage gate (phpunit.xml). The full flow is verified by the Task 11
  * integration tests.
