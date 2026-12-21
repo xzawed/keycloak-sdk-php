@@ -103,6 +103,12 @@ final class HostilePathMatrixTest extends TestCase
             . 'Lcobucci\\JWT\\Token(인터페이스)을 만들지 못한다. 동작은 AdminLibShortTokenTest 가 잰다.',
         'Internal\\AdminLeadToken::isExpired' => 'AdminTokenStorage::storeAccessToken 이 만들어 그 저장소에만 둔다 — 뿌리는 admin 요청을 내지 않아 '
             . '걷기가 안 닿는다(FacadeDumpTest::EXEMPT 와 같은 이유). 감싼 토큰에 묻기만 해 요청을 낼 수 없다. 동작은 AdminLibShortTokenTest 가 잰다.',
+        'Internal\\CaOnlyCurlFactory::__construct' => 'Guzzle 핸들 팩토리의 감싸개 — 프로퍼티에 넣을 뿐 요청을 낼 수 없다. 합성기는 '
+            . 'CurlFactoryInterface(인터페이스)를 만들지 못한다. HttpOptions::stack 이 tlsCaFile 일 때 Guzzle 의 curl 핸들러 안에만 넣어 '
+            . '걷기가 안 닿는다(FacadeDumpTest::EXEMPT 와 같은 이유). 동작은 MtlsTest 가 잰다.',
+        'Internal\\CaOnlyCurlFactory::create' => 'Internal\\CaOnlyCurlFactory::__construct 와 같은 부류 — 안쪽 팩토리가 만든 curl 핸들에 '
+            . 'CURLOPT_CAPATH 하나를 걸 뿐 보내지 않고(보내는 것은 Guzzle 핸들러다) 요청의 대상 · 본문을 바꾸지 않는다.',
+        'Internal\\CaOnlyCurlFactory::release' => 'Internal\\CaOnlyCurlFactory::__construct 와 같은 부류(안쪽 팩토리에 넘기기만 한다).',
         'Internal\\AdminLeadToken::headers' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',
         'Internal\\AdminLeadToken::isPermittedFor' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',
         'Internal\\AdminLeadToken::isIdentifiedBy' => 'Internal\\AdminLeadToken::isExpired 와 같은 부류(감싼 토큰에 넘기기만 한다).',

@@ -36,7 +36,7 @@ final class KeycloakClient
     public static function create(KeycloakConfig $config, ?CacheInterface $jwksCache = null): self
     {
         $endpoints = new OidcEndpoints($config);
-        $guzzle = new GuzzleClient(['handler' => HttpOptions::stack()] + HttpOptions::guzzle($config));
+        $guzzle = new GuzzleClient(['handler' => HttpOptions::stack($config)] + HttpOptions::guzzle($config));
         $factory = new HttpFactory();
         $jwks = new JwksStore($endpoints->jwks(), $guzzle, $factory, $config->jwksMinRefetchSeconds, $jwksCache);
         $validator = new JwtValidator($config, $endpoints, $jwks);

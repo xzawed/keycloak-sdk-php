@@ -47,6 +47,13 @@ final readonly class KeycloakConfig implements \JsonSerializable
      */
     private ?string $frontendUrl;
 
+    /** TLS 신뢰 앵커 · 클라이언트 신원 경로(읽기는 같은 이름의 메서드) — public 프로퍼티가 아닌 까닭은 `$frontendUrl` 와 같다(V019). */
+    private ?string $tlsCaFile;
+
+    private ?string $tlsClientCert;
+
+    private ?string $tlsClientKey;
+
     /** @var list<string> */
     public array $scopes;
 
@@ -63,6 +70,11 @@ final readonly class KeycloakConfig implements \JsonSerializable
      * @param string|null $frontendUrl The public URL browsers use and that Keycloak writes in the token `iss` (its
      *   hostname, or the realm's Frontend URL) when it differs from `serverUrl`, the URL the SDK itself calls. Details:
      *   {@see self::frontendUrl()}.
+     * @param string|null $tlsCaFile Path to a PEM file of CA certificates trusted for every HTTPS request. Details:
+     *   {@see self::tlsCaFile()}.
+     * @param string|null $tlsClientCert Path to a PEM client certificate presented on every HTTPS request (mutual TLS).
+     *   Details: {@see self::tlsClientCert()}.
+     * @param string|null $tlsClientKey Path to the PEM private key of `$tlsClientCert`. Details: {@see self::tlsClientKey()}.
      */
     public function __construct(
         string $serverUrl,
@@ -97,6 +109,9 @@ final readonly class KeycloakConfig implements \JsonSerializable
          */
         public string $adminServerVersion = self::DEFAULT_ADMIN_SERVER_VERSION,
         ?string $frontendUrl = null,
+        ?string $tlsCaFile = null,
+        ?string $tlsClientCert = null,
+        ?string $tlsClientKey = null,
     ) {
         if (trim($serverUrl) === '') {
             throw new KeycloakConfigError('serverUrl is required');
@@ -155,12 +170,38 @@ final readonly class KeycloakConfig implements \JsonSerializable
         if ($this->redirectUri !== null) {
             RedirectUri::check($this->redirectUri);
         }
+        // TLS 신뢰 앵커 · 클라이언트 신원(아홉 언어 계약의 경로 언어 몫 — Python · PHP · Ruby). 키만 있고 인증서가 없으면 거부하고,
+        // 인증서만은 받는다(키를 함께 담은 PEM). PEM 해석은 전송(Guzzle → curl/OpenSSL)의 몫이다.
+        if ($tlsClientKey !== null && $tlsClientCert === null) {
+            throw new KeycloakConfigError('tlsClientKey requires tlsClientCert');
+        }
+        $this->tlsCaFile = self::readableFile('tlsCaFile', $tlsCaFile);
+        $this->tlsClientCert = self::readableFile('tlsClientCert', $tlsClientCert);
+        $this->tlsClientKey = self::readableFile('tlsClientKey', $tlsClientKey);
         // 정규형 — issuer · OIDC 엔드포인트 · JWKS · admin 기반 URL · admin 자기 그랜트가 전부 이 값에서 나온다.
         $this->serverUrl = self::canonicalServerUrl($strippedServerUrl);
         // 공개 URL — issuer 와 브라우저용 인가 · 로그아웃 URL 만 이것에서 나온다(`OidcEndpoints`). 요청은 전부 serverUrl 로 간다.
         $this->frontendUrl = $strippedFrontendUrl === null ? null : self::canonicalServerUrl($strippedFrontendUrl);
         $this->scopes = array_values($scopes);
         $this->signatureAlgorithms = array_values($signatureAlgorithms);
+    }
+
+    /**
+     * 읽을 수 있는 파일 경로인가 — 열어 보는 것으로 잰다(`is_readable` 은 Windows ACL 을 보지 않는다). 오류는 필드 이름만 싣는다
+     * (경로 · 내용을 인용하지 않는다). `@` 는 fopen 의 경고(경로를 인용한다)를 삼킨다 — 판정은 반환값이다.
+     */
+    private static function readableFile(string $field, ?string $path): ?string
+    {
+        if ($path === null) {
+            return null;
+        }
+        $handle = $path !== '' && !str_contains($path, "\0") && is_file($path) ? @fopen($path, 'rb') : false;
+        if ($handle === false) {
+            throw new KeycloakConfigError($field . ' is not a readable file');
+        }
+        fclose($handle);
+
+        return $path;
     }
 
     /**
@@ -328,6 +369,37 @@ final readonly class KeycloakConfig implements \JsonSerializable
     public function frontendUrl(): ?string
     {
         return $this->frontendUrl;
+    }
+
+    /**
+     * Path to a PEM file of CA certificates trusted for every HTTPS request the SDK sends (auth, JWKS, admin and its token
+     * grant), or null. When set it **replaces** the default trust store — only these CAs are trusted. Certificate and
+     * hostname verification always stay on. Unset (null, the default) keeps the default trust. A path that is not a
+     * readable file throws KeycloakConfigError (`tlsCaFile is not a readable file`) at construction.
+     */
+    public function tlsCaFile(): ?string
+    {
+        return $this->tlsCaFile;
+    }
+
+    /**
+     * Path to a PEM client certificate presented on every HTTPS request the SDK sends (mutual TLS), or null. It may also
+     * hold the private key; otherwise set `tlsClientKey`. A path that is not a readable file throws KeycloakConfigError
+     * (`tlsClientCert is not a readable file`) at construction.
+     */
+    public function tlsClientCert(): ?string
+    {
+        return $this->tlsClientCert;
+    }
+
+    /**
+     * Path to the PEM private key (unencrypted) of `tlsClientCert`, or null. Setting it without `tlsClientCert` throws
+     * KeycloakConfigError (`tlsClientKey requires tlsClientCert`); a path that is not a readable file throws
+     * `tlsClientKey is not a readable file`.
+     */
+    public function tlsClientKey(): ?string
+    {
+        return $this->tlsClientKey;
     }
 
     public function __toString(): string

@@ -84,6 +84,9 @@ final class FacadeDumpTest extends TestCase
         \Xzawed\Keycloak\Internal\TokenResponseRefused::class => '끝까지 왔지만 거부한 토큰 응답의 운반체(league 가 받지 않는 expires_in · '
             . '풀 수 없는 content-coding) — TokenResponseUnusable 과 같은 자리(PkceKeycloakProvider 의 createAccessToken · getResponse)에서만 '
             . '던지고 같은 경계가 원인 없는 KeycloakAuthError 로 바꾼다. 소비자가 쥘 수 없다(MalformedTokenResponseTest 의 c · y 행이 분류를 잰다).',
+        \Xzawed\Keycloak\Internal\CaOnlyCurlFactory::class => 'HttpOptions::stack 이 tlsCaFile 일 때 Guzzle 의 CurlHandler · CurlMultiHandler '
+            . '안에만 넣는다 — 걷기는 SDK 밖 객체(Guzzle 클라이언트)에서 멈추므로 닿지 않는다. 쥐는 상태는 안쪽 CurlFactory 와 CA 파일 '
+            . '경로(비밀이 아니다)뿐이고 SDK 가 그것을 돌려주는 메서드는 없다. 모양과 동작은 MtlsTest 가 잰다.',
     ];
 
     /**
@@ -115,6 +118,8 @@ final class FacadeDumpTest extends TestCase
             . 'AdminUnauthorizedInvalidationTest::testTheTokenStorageDumpPrintsNoToken 이 잰다.',
         \Xzawed\Keycloak\Internal\AdminTokenStorage::class . '.refreshToken' => 'accessToken 과 같은 이유(client_credentials 부여는 대개 '
             . 'refresh token 을 주지 않는다).',
+        \Xzawed\Keycloak\KeycloakConfig::class . '.tlsClientKey' => '경로이지 비밀이 아니다 — 키 바이트는 SDK 가 읽지 않고 curl 이 '
+            . '연결 때 그 파일에서 읽는다. 뿌리는 TLS 를 설정하지 않아 늘 null 로 닿는다(설정한 경로는 MtlsTest 가 잰다).',
     ];
 
     /** @return array<string, string> `knownLeaks()` 와 같은 이유로 접근자를 거친다. */

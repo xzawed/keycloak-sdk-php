@@ -159,7 +159,7 @@ final class ReusedConnectionPostTest extends TestCase
     /** POST 만 새 연결이다 — GET(JWKS · admin 읽기)은 쉬는 연결을 그대로 다시 쓴다(되풀이해도 결과가 같다). */
     public function testReusedConnPostResendGetStillReusesTheConnection(): void
     {
-        $http = new GuzzleClient(['handler' => HttpOptions::stack()] + HttpOptions::guzzle(self::config()));
+        $http = new GuzzleClient(['handler' => HttpOptions::stack(self::config())] + HttpOptions::guzzle(self::config()));
         $url = 'http://127.0.0.1:' . self::$port . '/realms/r/protocol/openid-connect/certs';
         $http->request('GET', $url);
         $http->request('GET', $url);
