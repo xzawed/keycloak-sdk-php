@@ -36,9 +36,16 @@ final readonly class KeycloakConfig implements \JsonSerializable
     /** The default of `$adminServerVersion` — the Keycloak server line the integration suite runs against. */
     public const DEFAULT_ADMIN_SERVER_VERSION = '26.6.0';
 
-    private const SERVER_URL_ERROR_PREFIX = 'serverUrl must be an absolute http(s) URL: ';
+    /** `<field> must be an absolute http(s) URL: <reason>` — serverUrl 과 frontendUrl 이 같은 규칙 · 같은 문구를 쓴다. */
+    private const URL_ERROR_SUFFIX = ' must be an absolute http(s) URL: ';
 
     public string $serverUrl;
+
+    /**
+     * 정규형 공개 URL, 없으면 null — 읽기는 `frontendUrl()` 이다. ⚠️ public 프로퍼티로 두지 않는다: API 게이트
+     * (`scripts/check-php-api-compat.mjs`)가 public 프로퍼티 추가(V019)를 면제하지 않아, 1.x 에서 그것은 MAJOR 로 막힌다.
+     */
+    private ?string $frontendUrl;
 
     /** @var list<string> */
     public array $scopes;
@@ -53,6 +60,9 @@ final readonly class KeycloakConfig implements \JsonSerializable
     /**
      * @param array<int, string> $scopes
      * @param array<int, string> $signatureAlgorithms
+     * @param string|null $frontendUrl The public URL browsers use and that Keycloak writes in the token `iss` (its
+     *   hostname, or the realm's Frontend URL) when it differs from `serverUrl`, the URL the SDK itself calls. Details:
+     *   {@see self::frontendUrl()}.
      */
     public function __construct(
         string $serverUrl,
@@ -86,13 +96,19 @@ final readonly class KeycloakConfig implements \JsonSerializable
          * server line this SDK is verified against. Set it to your server's version if the two differ by a major.
          */
         public string $adminServerVersion = self::DEFAULT_ADMIN_SERVER_VERSION,
+        ?string $frontendUrl = null,
     ) {
         if (trim($serverUrl) === '') {
             throw new KeycloakConfigError('serverUrl is required');
         }
         // 후행 슬래시 제거(엔드포인트 조립 규약) — 검사는 뗀 값으로, 공백 · 제어 문자 규칙만 받은 그대로 본다.
         $strippedServerUrl = rtrim($serverUrl, '/');
-        self::checkServerUrl($serverUrl, $strippedServerUrl);
+        self::checkServerUrl('serverUrl', $serverUrl, $strippedServerUrl);
+        // 정확히 "" 는 「없음」이다(= serverUrl). 그 밖의 값은 serverUrl 과 같은 검사 · 같은 정규형 — 공백뿐인 값도 공백 거부다.
+        $strippedFrontendUrl = $frontendUrl === null || $frontendUrl === '' ? null : rtrim($frontendUrl, '/');
+        if ($frontendUrl !== null && $strippedFrontendUrl !== null) {
+            self::checkServerUrl('frontendUrl', $frontendUrl, $strippedFrontendUrl);
+        }
         if (trim($this->realm) === '') {
             throw new KeycloakConfigError('realm is required');
         }
@@ -141,19 +157,22 @@ final readonly class KeycloakConfig implements \JsonSerializable
         }
         // 정규형 — issuer · OIDC 엔드포인트 · JWKS · admin 기반 URL · admin 자기 그랜트가 전부 이 값에서 나온다.
         $this->serverUrl = self::canonicalServerUrl($strippedServerUrl);
+        // 공개 URL — issuer 와 브라우저용 인가 · 로그아웃 URL 만 이것에서 나온다(`OidcEndpoints`). 요청은 전부 serverUrl 로 간다.
+        $this->frontendUrl = $strippedFrontendUrl === null ? null : self::canonicalServerUrl($strippedFrontendUrl);
         $this->scopes = array_values($scopes);
         $this->signatureAlgorithms = array_values($signatureAlgorithms);
     }
 
     /**
-     * A broken serverUrl is a config error at construction, not a transport error on the first call. The parser is
-     * Guzzle's `Uri` — the one the SDK's HTTP stack reads the URL with (`parse_url` alone reads `http://[::1` as host
-     * `[:`, port 1). The message carries only a short reason: Guzzle's messages quote the input, so the cause is dropped.
+     * A broken serverUrl (or frontendUrl — `$field` names which) is a config error at construction, not a transport error
+     * on the first call. The parser is Guzzle's `Uri` — the one the SDK's HTTP stack reads the URL with (`parse_url` alone
+     * reads `http://[::1` as host `[:`, port 1). The message carries only a short reason: Guzzle's messages quote the
+     * input, so the cause is dropped.
      */
-    private static function checkServerUrl(string $input, string $url): void
+    private static function checkServerUrl(string $field, string $input, string $url): void
     {
         $refuse = static fn (string $reason): KeycloakConfigError
-            => new KeycloakConfigError(self::SERVER_URL_ERROR_PREFIX . $reason);
+            => new KeycloakConfigError($field . self::URL_ERROR_SUFFIX . $reason);
         if (preg_match('/[\x00-\x20\x7F]/', $input) === 1) {
             throw $refuse('contains whitespace or control characters');
         }
@@ -297,6 +316,20 @@ final readonly class KeycloakConfig implements \JsonSerializable
         return $scheme . '://' . $host . ($port === null ? '' : ':' . $port) . $rest;
     }
 
+    /**
+     * The public URL browsers use and that Keycloak writes in the token `iss` (its hostname, or the realm's Frontend URL)
+     * when it differs from `serverUrl`, the URL the SDK itself calls — e.g. Keycloak behind a proxy, reached internally
+     * at `serverUrl`. When set, the expected issuer, the authorization URL and the browser logout URL
+     * (`AuthClient::logoutUrl()`) come from it; token, introspection, logout, JWKS and admin requests still go to
+     * `serverUrl`. Unset or exactly `""` means `serverUrl` (and reads back as null). Validated and canonicalised like
+     * `serverUrl` — an invalid value throws KeycloakConfigError (`frontendUrl must be an absolute http(s) URL: <reason>`)
+     * at construction, never echoing it.
+     */
+    public function frontendUrl(): ?string
+    {
+        return $this->frontendUrl;
+    }
+
     public function __toString(): string
     {
         return sprintf(
@@ -324,6 +357,7 @@ final readonly class KeycloakConfig implements \JsonSerializable
             'jwksMinRefetchSeconds' => $this->jwksMinRefetchSeconds,
             'expectedAudience' => $this->expectedAudience,
             'adminServerVersion' => $this->adminServerVersion,
+            'frontendUrl' => $this->frontendUrl,
             'clientSecret' => Masking::mask($this->clientSecret),
         ];
     }

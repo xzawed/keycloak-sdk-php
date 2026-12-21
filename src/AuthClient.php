@@ -72,6 +72,8 @@ final class AuthClient
             'redirectUri' => $config->redirectUri ?? '',
             'version' => self::PROVIDER_VERSION,
         ], ['httpClient' => $http]);
+        // 토큰 그랜트의 기반은 serverUrl(`authServerUrl`), 브라우저 인가 URL 은 `OidcEndpoints` 의 것(frontendUrl 이 있으면 그 아래)이다.
+        $this->provider->useAuthorizationEndpoint($endpoints->authorization());
     }
 
     /**
@@ -300,8 +302,9 @@ final class AuthClient
     }
 
     /**
-     * The end-session URL: `client_id`, then `id_token_hint` when the tokens hold a non-empty id_token, then
+     * The browser end-session URL: `client_id`, then `id_token_hint` when the tokens hold a non-empty id_token, then
      * `post_logout_redirect_uri` when the config has a non-empty `redirectUri` — nothing else, encoded per RFC 3986.
+     * It hangs off the issuer, so it follows the config's `frontendUrl` when set; `logout()` still POSTs to `serverUrl`.
      */
     public function logoutUrl(TokenSet $tokens): string
     {
@@ -316,7 +319,8 @@ final class AuthClient
             $params['post_logout_redirect_uri'] = $this->config->redirectUri;
         }
 
-        return $this->endpoints->endSession() . '?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+        // 브라우저가 여는 URL 이라 공개 issuer 아래다 — `endSession()` 은 `logout()` 이 POST 하는 백채널 주소로 남는다.
+        return $this->endpoints->issuer() . '/protocol/openid-connect/logout?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
     }
 
     public function logout(#[\SensitiveParameter] string $refreshToken): void

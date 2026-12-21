@@ -23,6 +23,23 @@ use Xzawed\Keycloak\Masking;
  */
 final class PkceKeycloakProvider extends Keycloak
 {
+    /**
+     * `OidcEndpoints::authorization()` — set by `AuthClient`'s constructor. The authorization URL is browser-facing, so it
+     * follows the config's `frontendUrl`; the token URL keeps upstream's `authServerUrl` (= serverUrl) base. Null keeps
+     * upstream's own URL. Only `useAuthorizationEndpoint()` sets it — it is not a league constructor option.
+     */
+    private ?string $authorizationEndpoint = null;
+
+    public function useAuthorizationEndpoint(string $url): void
+    {
+        $this->authorizationEndpoint = $url;
+    }
+
+    public function getBaseAuthorizationUrl(): string
+    {
+        return $this->authorizationEndpoint ?? parent::getBaseAuthorizationUrl();
+    }
+
     protected function getPkceMethod(): string
     {
         return self::PKCE_METHOD_S256;
